@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.os.Build
@@ -34,6 +35,11 @@ import com.toolbox.adbhelper.databinding.ActivityScrcpyBinding
 import com.toolbox.adbhelper.databinding.DialogClipboardTransferBinding
 import com.toolbox.adbhelper.databinding.DialogScrcpySettingsBinding
 import kotlinx.coroutines.*
+import java.io.File
+import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
@@ -109,6 +115,15 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var isFabMovedByUser = false
     private var wasAudioInterruptedByBgSilence = false
     private var bgSilenceMonitorJob: Job? = null
+    private val diagnosticLogLock = Any()
+    private val diagnosticLogFile: File by lazy { File(filesDir, "remote_diagnostic_${System.currentTimeMillis()}.log") }
+    private val exportDiagnosticLogLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) exportDiagnosticLog(uri)
+    }
+    private var lastLoggedScreenState: ScrcpyManager.RemoteScreenState? = null
+    private var lastLoggedHeadsetState: Boolean? = null
 
     // 全屏手势防误触（解决主控机底部上滑返回桌面误触对端按键）
     private var isBottomGesturePending = false
@@ -150,6 +165,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         loadConfig()
+        appendDiagnosticLog("SESSION_START", "package=${packageName}, screenOffSetting=${config.turnScreenOff}, audioEnabled=${config.enableAudio}, audioSource=${config.audioSource}")
 
         initViews()
         initTouchControl()
@@ -159,6 +175,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         val client = DeviceManager.adbClient
         if (client != null && client.isConnected) {
+            appendDiagnosticLog("ADB_CONNECTED", "device=${DeviceManager.currentDevice?.name ?: "unknown"}, id=${DeviceManager.currentDevice?.id ?: "unknown"}")
             setupScrcpyManager(client)
             initDeviceResolutionAndStart()
         } else {
@@ -171,6 +188,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
             lifecycleScope.launch {
                 val reconnected = DeviceManager.getOrReconnectClient(this@ScrcpyActivity)
                 if (reconnected != null && reconnected.isConnected) {
+                    appendDiagnosticLog("ADB_RECONNECTED", "device=${DeviceManager.currentDevice?.name ?: "unknown"}, id=${DeviceManager.currentDevice?.id ?: "unknown"}")
                     setupScrcpyManager(reconnected)
                     initDeviceResolutionAndStart()
                 } else {
@@ -208,6 +226,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 }
             }
             onConnectionDisconnected = {
+                appendDiagnosticLog("ADB_DISCONNECTED", "isActivityResumed=$isActivityResumed, isActivityStopped=$isActivityStopped, screenOff=$isScreenOff, headset=${VirtualHeadsetManager.isPluggedIn}")
                 runOnUiThread {
                     updateAudioDiag(getString(R.string.screen_mirror_audio_disconnected), true)
                     if (!isActivityStopped && !isReconnecting) {
@@ -243,6 +262,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
             withContext(Dispatchers.Main) {
                 if (scrcpyManager?.isSecureLockScreenShowing() == true) {
+                    appendDiagnosticLog("SECURE_LOCK_SCREEN", "secureKeyguard=true; defer screen-off until unlocked")
                     // 需要密码时先只显示盲输界面，解锁后再建立投屏
                     blindUnlockShown = true
                     showBlindUnlockDialog()
@@ -387,18 +407,83 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
+    private fun appendDiagnosticLog(event: String, details: String) {
+        val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
+        val line = "$timestamp | $event | $details\n"
+        synchronized(diagnosticLogLock) {
+            runCatching {
+                diagnosticLogFile.appendText(line, Charsets.UTF_8)
+            }.onFailure { error ->
+                Log.w("ScrcpyActivity", "Write diagnostic log failed: ${error.message}")
+            }
+        }
+    }
+
+    private fun exportDiagnosticLog(uri: Uri) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                if (!diagnosticLogFile.exists() || diagnosticLogFile.length() == 0L) {
+                    appendDiagnosticLog("EXPORT", "No prior events; current connection snapshot follows")
+                    appendConnectionSnapshot("EXPORT_SNAPSHOT")
+                }
+                contentResolver.openOutputStream(uri)?.use { output ->
+                    synchronized(diagnosticLogLock) {
+                        diagnosticLogFile.inputStream().use { input -> input.copyTo(output) }
+                    }
+                } ?: error("Cannot open selected destination")
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@ScrcpyActivity, R.string.diagnostic_log_saved, Toast.LENGTH_LONG).show()
+                }
+            } catch (error: Exception) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        this@ScrcpyActivity,
+                        getString(R.string.diagnostic_log_export_failed, error.message ?: error.javaClass.simpleName),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private suspend fun appendConnectionSnapshot(event: String) {
+        val client = DeviceManager.adbClient
+        val manager = scrcpyManager
+        val device = DeviceManager.currentDevice
+        val screenState = manager?.getRemoteScreenState() ?: ScrcpyManager.RemoteScreenState.UNKNOWN
+        val screenDetails = manager?.getRemoteScreenDiagnostics() ?: "manager=unavailable"
+        val deviceProps = if (client?.isConnected == true) {
+            runCatching {
+                client.executeShell("getprop ro.build.version.release; getprop ro.build.version.sdk; getprop ro.product.model", 4000)
+                    .trim().replace("\n", ",")
+            }.getOrElse { "queryError=${it.message}" }
+        } else "adb=disconnected"
+        appendDiagnosticLog(
+            event,
+            "device=${device?.name ?: "unknown"}, id=${device?.id ?: "unknown"}, adbConnected=${client?.isConnected == true}, deviceProps={$deviceProps}, screenState=$screenState, screenDetails={$screenDetails}, uiScreenOff=$isScreenOff, screenOffSetting=${config.turnScreenOff}, secureKeyguard=${manager?.isSecureLockScreenShowing()}, displayPowerOffConfirmed=${manager?.isDisplayPowerOffConfirmed()}, virtualHeadset=${VirtualHeadsetManager.isPluggedIn}, audioEnabled=${config.enableAudio}, audioSource=${config.audioSource}, streamMode=${if (isFallbackMode) "screenshot" else "h264"}"
+        )
+    }
+
     private fun toggleDeviceScreen() {
         val manager = scrcpyManager ?: return
         lifecycleScope.launch {
+            val before = manager.getRemoteScreenState()
+            val detailsBefore = manager.getRemoteScreenDiagnostics()
+            appendDiagnosticLog("MANUAL_SCREEN_TOGGLE_BEGIN", "state=$before, diagnostics={$detailsBefore}, uiFlagOff=$isScreenOff, configOff=${config.turnScreenOff}, secureKeyguard=${manager.isSecureLockScreenShowing()}, control=${manager.hasControl()}, stream=${manager.isStreamingNow()}")
             if (isScreenOff) {
                 manager.turnScreenOn()
                 isScreenOff = false
+                val after = manager.getRemoteScreenState()
+                appendDiagnosticLog("MANUAL_WAKE_RESULT", "stateBefore=$before, stateAfter=$after, uiFlagOff=$isScreenOff")
                 Toast.makeText(this@ScrcpyActivity, R.string.turn_screen_on, Toast.LENGTH_SHORT).show()
             } else {
                 val changed = manager.turnScreenOff()
+                val after = manager.getRemoteScreenState()
+                val detailsAfter = manager.getRemoteScreenDiagnostics()
+                appendDiagnosticLog("MANUAL_SCREEN_OFF_RESULT", "accepted=$changed, stateBefore=$before, stateAfter=$after, diagnosticsBefore={$detailsBefore}, diagnosticsAfter={$detailsAfter}, secureKeyguard=${manager.isSecureLockScreenShowing()}, displayPowerOffConfirmed=${manager.isDisplayPowerOffConfirmed()}")
                 if (changed) {
                     isScreenOff = true
-                        Toast.makeText(this@ScrcpyActivity, R.string.turn_screen_off, Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@ScrcpyActivity, R.string.turn_screen_off, Toast.LENGTH_SHORT).show()
                 } else {
                     Toast.makeText(this@ScrcpyActivity, R.string.screen_off_unsupported, Toast.LENGTH_SHORT).show()
                 }
@@ -1363,6 +1448,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
             localH = ch,
             onFirstFrame = { w, h ->
                 receivedFirstH264Frame = true
+                appendDiagnosticLog("H264_FIRST_FRAME", "size=${w}x${h}, screenOffSetting=${config.turnScreenOff}, uiScreenOff=$isScreenOff, headset=${VirtualHeadsetManager.isPluggedIn}")
                 streamRetryCount = 0
                 watchdogJob?.cancel()
                 runOnUiThread {
@@ -1384,10 +1470,15 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     if (config.turnScreenOff && !isScreenOff) {
                         lifecycleScope.launch(Dispatchers.IO) {
                             val manager = scrcpyManager ?: return@launch
+                            val before = manager.getRemoteScreenState()
+                            val detailsBefore = manager.getRemoteScreenDiagnostics()
                             manager.syncLockScreenState()
-                            if (!manager.isSecureLockScreenShowing() && manager.turnScreenOff()) {
-                                isScreenOff = true
-                            }
+                            val secure = manager.isSecureLockScreenShowing()
+                            val accepted = if (!secure) manager.turnScreenOff() else false
+                            val after = manager.getRemoteScreenState()
+                            val detailsAfter = manager.getRemoteScreenDiagnostics()
+                            if (accepted) isScreenOff = true
+                            appendDiagnosticLog("AUTO_SCREEN_OFF", "accepted=$accepted, stateBefore=$before, stateAfter=$after, diagnosticsBefore={$detailsBefore}, diagnosticsAfter={$detailsAfter}, secureKeyguard=$secure, configOff=${config.turnScreenOff}, control=${manager.hasControl()}, stream=${manager.isStreamingNow()}")
                         }
                     }
 
@@ -1414,6 +1505,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 }
             },
             onError = { errMsg ->
+                appendDiagnosticLog("STREAM_ERROR", "message=${errMsg.take(300)}, fallback=$isFallbackMode, screenOff=$isScreenOff, headset=${VirtualHeadsetManager.isPluggedIn}, adbConnected=${DeviceManager.adbClient?.isConnected == true}")
                 watchdogJob?.cancel()
                 runOnUiThread {
                     if (isActivityStopped || !isActivityResumed) {
@@ -1803,6 +1895,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
             getString(R.string.reset_controls),
             getString(R.string.toggle_mirror_mode),
             getString(R.string.mirror_menu_settings),
+            getString(R.string.export_diagnostic_log),
             getString(R.string.exit_mirror)
         )
         com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
@@ -1818,10 +1911,12 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                             return@setItems
                         }
                         lifecycleScope.launch {
+                            val before = VirtualHeadsetManager.isPluggedIn
                             val newState = VirtualHeadsetManager.toggle(adbClient)
                             config.muteDeviceAudio = newState
                             saveConfig()
                             updateHeadsetButtonUI(newState)
+                            appendDiagnosticLog("HEADSET_TOGGLE_RESULT", "before=$before, after=$newState, operation=${if (newState) "plugIn" else "plugOut"}, adbConnected=${adbClient.isConnected}, screenOff=${scrcpyManager?.isScreenOffRequested()}")
                             val tip = if (newState) getString(R.string.headset_plugged_toast) else getString(R.string.headset_unplugged_toast)
                             Toast.makeText(this@ScrcpyActivity, tip, Toast.LENGTH_SHORT).show()
                         }
@@ -1864,7 +1959,8 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         }
                     }
                     7 -> showSettingsDialog()
-                    8 -> finish()
+                    8 -> exportDiagnosticLogLauncher.launch(diagnosticLogFile.name)
+                    9 -> finish()
                 }
             }
             .show()

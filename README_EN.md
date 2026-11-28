@@ -160,7 +160,12 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## Changelog
 
-### v1.1.25 (Latest)
+### v1.1.26 (Latest)
+
+- Added remote connection diagnostics covering connection events, stream state, screen power and brightness, screen-off/on conditions and results, virtual headset operations, and errors.
+- Added plain-text diagnostic log export from the mirroring floating control menu for download and analysis.
+
+### v1.1.25
 
 - Removed the screen status text from the mirroring screen; screen and virtual headset status now appear only in the home device information card.
 

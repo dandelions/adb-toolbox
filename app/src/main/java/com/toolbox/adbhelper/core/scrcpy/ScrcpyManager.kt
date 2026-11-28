@@ -209,6 +209,24 @@ class ScrcpyManager(
 
     fun isScreenOffRequested(): Boolean = screenOffRequested
 
+    fun isDisplayPowerOffConfirmed(): Boolean = displayPowerOffConfirmed
+
+    suspend fun getRemoteScreenDiagnostics(): String = withContext(Dispatchers.IO) {
+        try {
+            val display = adbClient.executeShell(
+                "dumpsys SurfaceFlinger 2>/dev/null | grep -m1 powerMode",
+                3000
+            ).trim()
+            val brightness = adbClient.executeShell(
+                "settings get system screen_brightness_float; settings get system screen_brightness; settings get system screen_brightness_mode",
+                3000
+            ).trim().replace("\n", ",")
+            "display={$display}, brightness={$brightness}"
+        } catch (e: Exception) {
+            "queryError=${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
     fun isSecureLockScreenShowing(): Boolean = isSecureKeyguardShowing
 
     fun usesShellTouchInput(): Boolean = isSecureKeyguardShowing
