@@ -160,7 +160,12 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## Changelog
 
-### v1.1.28 (Latest)
+### v1.1.29 (Latest)
+
+- Fixed reconnection and return-to-mirroring startup so the default screen-off is applied from the actual device state before the video stream is established, rather than waiting for the first frame.
+- The first-frame stage verifies the state again and avoids sending a duplicate screen-off command when the display is already off.
+
+### v1.1.28
 
 - Fixed screen menu actions using stale state by re-reading the actual state at click time and serializing automatic and manual screen operations.
 - Continued recording automatic screen-off, menu actions, and recovery timing to analyze ADB disconnects after screen-off.

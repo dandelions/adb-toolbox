@@ -252,9 +252,21 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val manager = scrcpyManager ?: return
         lifecycleScope.launch(Dispatchers.IO) {
             manager.syncLockScreenState()
-            // Preserve the configured screen-off state while the stream is rebuilt.
-            if (!config.turnScreenOff && !manager.isScreenOffRequested()) {
+            val initialScreenState = manager.getRemoteScreenState()
+            appendDiagnosticLog("RECONNECT_SCREEN_CHECK", "configOff=${config.turnScreenOff}, state=$initialScreenState, diagnostics={${manager.getRemoteScreenDiagnostics()}}, rememberedScreenOff=${manager.isScreenOffRequested()}, secureKeyguard=${manager.isSecureLockScreenShowing()}")
+            if (config.turnScreenOff && initialScreenState != ScrcpyManager.RemoteScreenState.OFF && !manager.isSecureLockScreenShowing()) {
+                screenActionMutex.withLock {
+                    val accepted = manager.turnScreenOff()
+                    val stateAfter = manager.getRemoteScreenState()
+                    isScreenOff = accepted
+                    appendDiagnosticLog("RECONNECT_SCREEN_OFF", "accepted=$accepted, stateBefore=$initialScreenState, stateAfter=$stateAfter, diagnostics={${manager.getRemoteScreenDiagnostics()}}, secureKeyguard=${manager.isSecureLockScreenShowing()}")
+                }
+            } else if (!config.turnScreenOff && initialScreenState == ScrcpyManager.RemoteScreenState.OFF) {
                 manager.turnScreenOn()
+                isScreenOff = false
+                appendDiagnosticLog("RECONNECT_WAKE", "reason=screenOffSettingDisabled, stateAfter=${manager.getRemoteScreenState()}")
+            } else if (initialScreenState == ScrcpyManager.RemoteScreenState.OFF) {
+                isScreenOff = true
             }
 
             val (w, h) = manager.getDeviceResolution()
@@ -1472,7 +1484,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
                     // Keep the Android 14 lock screen awake while PIN or pattern input is available.
                     // turnScreenOff() refuses while a secure keyguard is showing and reports whether it ran.
-                    if (config.turnScreenOff && !isScreenOff) {
+                    if (config.turnScreenOff) {
                         lifecycleScope.launch(Dispatchers.IO) {
                             val manager = scrcpyManager ?: return@launch
                             screenActionMutex.withLock {
@@ -1480,11 +1492,12 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                                 val detailsBefore = manager.getRemoteScreenDiagnostics()
                                 manager.syncLockScreenState()
                                 val secure = manager.isSecureLockScreenShowing()
-                                val accepted = if (!secure) manager.turnScreenOff() else false
+                                val shouldSendOff = before != ScrcpyManager.RemoteScreenState.OFF
+                                val accepted = if (!secure && shouldSendOff) manager.turnScreenOff() else before == ScrcpyManager.RemoteScreenState.OFF
                                 val after = manager.getRemoteScreenState()
                                 val detailsAfter = manager.getRemoteScreenDiagnostics()
-                                if (accepted) isScreenOff = true
-                                appendDiagnosticLog("AUTO_SCREEN_OFF", "mode=h264, accepted=$accepted, stateBefore=$before, stateAfter=$after, diagnosticsBefore={$detailsBefore}, diagnosticsAfter={$detailsAfter}, secureKeyguard=$secure, configOff=${config.turnScreenOff}, uiFlagOff=$isScreenOff, control=${manager.hasControl()}, stream=${manager.isStreamingNow()}")
+                                isScreenOff = after == ScrcpyManager.RemoteScreenState.OFF
+                                appendDiagnosticLog("FIRST_FRAME_SCREEN_CHECK", "mode=h264, action=${if (shouldSendOff) "turnOff" else "alreadyOff"}, accepted=$accepted, stateBefore=$before, stateAfter=$after, diagnosticsBefore={$detailsBefore}, diagnosticsAfter={$detailsAfter}, secureKeyguard=$secure, configOff=${config.turnScreenOff}, uiFlagOff=$isScreenOff, control=${manager.hasControl()}, stream=${manager.isStreamingNow()}")
                             }
                         }
                     }
@@ -1649,18 +1662,19 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                             binding.tvStreamStatus.visibility = View.GONE
                             isFirst = false
 
-                            if (config.turnScreenOff && !isScreenOff && !mgr.isSecureLockScreenShowing()) {
+                            if (config.turnScreenOff) {
                                 lifecycleScope.launch(Dispatchers.IO) {
                                     screenActionMutex.withLock {
                                         val before = mgr.getRemoteScreenState()
                                         val detailsBefore = mgr.getRemoteScreenDiagnostics()
                                         mgr.syncLockScreenState()
                                         val secure = mgr.isSecureLockScreenShowing()
-                                        val accepted = if (!secure) mgr.turnScreenOff() else false
+                                        val shouldSendOff = before != ScrcpyManager.RemoteScreenState.OFF
+                                        val accepted = if (!secure && shouldSendOff) mgr.turnScreenOff() else before == ScrcpyManager.RemoteScreenState.OFF
                                         val after = mgr.getRemoteScreenState()
                                         val detailsAfter = mgr.getRemoteScreenDiagnostics()
-                                        if (accepted) isScreenOff = true
-                                        appendDiagnosticLog("AUTO_SCREEN_OFF", "mode=screenshot, accepted=$accepted, stateBefore=$before, stateAfter=$after, diagnosticsBefore={$detailsBefore}, diagnosticsAfter={$detailsAfter}, secureKeyguard=$secure, configOff=${config.turnScreenOff}, uiFlagOff=$isScreenOff, control=${mgr.hasControl()}, stream=${mgr.isStreamingNow()}")
+                                        isScreenOff = after == ScrcpyManager.RemoteScreenState.OFF
+                                        appendDiagnosticLog("FIRST_FRAME_SCREEN_CHECK", "mode=screenshot, action=${if (shouldSendOff) "turnOff" else "alreadyOff"}, accepted=$accepted, stateBefore=$before, stateAfter=$after, diagnosticsBefore={$detailsBefore}, diagnosticsAfter={$detailsAfter}, secureKeyguard=$secure, configOff=${config.turnScreenOff}, uiFlagOff=$isScreenOff, control=${mgr.hasControl()}, stream=${mgr.isStreamingNow()}")
                                     }
                                 }
                             }
