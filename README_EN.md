@@ -160,7 +160,11 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## Changelog
 
-### v1.1.24 (Latest)
+### v1.1.25 (Latest)
+
+- Removed the screen status text from the mirroring screen; screen and virtual headset status now appear only in the home device information card.
+
+### v1.1.24
 
 - Added the remote screen and virtual headset status to the home device information card.
 - The mirroring control menu now shows the action matching the actual screen state: turn it on when off, or turn it off when on or dimmed. The virtual headset action also reflects its current connection state.

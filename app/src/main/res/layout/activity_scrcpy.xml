@@ -98,22 +98,7 @@
 
     </com.google.android.material.appbar.MaterialToolbar>
 
-    <!-- 当前被控端屏幕状态，独立占行确保始终可见 -->
-    <TextView
-        android:id="@+id/tvScreenPowerStatus"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_gravity="top"
-        android:layout_marginTop="?attr/actionBarSize"
-        android:background="#D9121212"
-        android:gravity="center"
-        android:paddingVertical="6dp"
-        android:text="@string/screen_status_unknown"
-        android:textColor="#FFD54F"
-        android:textSize="12sp"
-        android:textStyle="bold" />
-
-    <!-- 诊断信息状态条（位于屏幕状态行下方） -->
+    <!-- 诊断信息状态条（位于 Toolbar 下方） -->
     <LinearLayout
         android:id="@+id/layoutDiagBar"
         android:layout_width="match_parent"
