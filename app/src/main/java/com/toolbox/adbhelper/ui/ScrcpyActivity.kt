@@ -35,6 +35,8 @@ import com.toolbox.adbhelper.databinding.ActivityScrcpyBinding
 import com.toolbox.adbhelper.databinding.DialogClipboardTransferBinding
 import com.toolbox.adbhelper.databinding.DialogScrcpySettingsBinding
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -70,6 +72,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var touchDownTime = 0L
 
     private var isScreenOff = false
+    private val screenActionMutex = Mutex()
     private var blindUnlockShown = false
     private var blindUnlockDismissed = false
     private var lockGuardSuppressedUntil = 0L
@@ -465,25 +468,28 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private fun toggleDeviceScreen() {
         val manager = scrcpyManager ?: return
         lifecycleScope.launch {
-            val before = manager.getRemoteScreenState()
-            val detailsBefore = manager.getRemoteScreenDiagnostics()
-            appendDiagnosticLog("MANUAL_SCREEN_TOGGLE_BEGIN", "state=$before, diagnostics={$detailsBefore}, uiFlagOff=$isScreenOff, configOff=${config.turnScreenOff}, secureKeyguard=${manager.isSecureLockScreenShowing()}, control=${manager.hasControl()}, stream=${manager.isStreamingNow()}")
-            if (isScreenOff) {
-                manager.turnScreenOn()
-                isScreenOff = false
-                val after = manager.getRemoteScreenState()
-                appendDiagnosticLog("MANUAL_WAKE_RESULT", "stateBefore=$before, stateAfter=$after, uiFlagOff=$isScreenOff")
-                Toast.makeText(this@ScrcpyActivity, R.string.turn_screen_on, Toast.LENGTH_SHORT).show()
-            } else {
-                val changed = manager.turnScreenOff()
-                val after = manager.getRemoteScreenState()
-                val detailsAfter = manager.getRemoteScreenDiagnostics()
-                appendDiagnosticLog("MANUAL_SCREEN_OFF_RESULT", "accepted=$changed, stateBefore=$before, stateAfter=$after, diagnosticsBefore={$detailsBefore}, diagnosticsAfter={$detailsAfter}, secureKeyguard=${manager.isSecureLockScreenShowing()}, displayPowerOffConfirmed=${manager.isDisplayPowerOffConfirmed()}")
-                if (changed) {
-                    isScreenOff = true
-                    Toast.makeText(this@ScrcpyActivity, R.string.turn_screen_off, Toast.LENGTH_SHORT).show()
+            screenActionMutex.withLock {
+                val before = manager.getRemoteScreenState()
+                val detailsBefore = manager.getRemoteScreenDiagnostics()
+                val requestedAction = if (before == ScrcpyManager.RemoteScreenState.OFF) "turnOn" else "turnOff"
+                appendDiagnosticLog("MANUAL_SCREEN_TOGGLE_BEGIN", "actualBefore=$before, diagnosticsBefore={$detailsBefore}, requestedAction=$requestedAction, uiFlagOff=$isScreenOff, configOff=${config.turnScreenOff}, secureKeyguard=${manager.isSecureLockScreenShowing()}, control=${manager.hasControl()}, stream=${manager.isStreamingNow()}")
+                if (before == ScrcpyManager.RemoteScreenState.OFF || isScreenOff) {
+                    manager.turnScreenOn()
+                    isScreenOff = false
+                    val after = manager.getRemoteScreenState()
+                    appendDiagnosticLog("MANUAL_WAKE_RESULT", "requestedAction=turnOn, actualBefore=$before, actualAfter=$after, uiFlagOff=$isScreenOff, diagnosticsAfter={${manager.getRemoteScreenDiagnostics()}}")
+                    Toast.makeText(this@ScrcpyActivity, R.string.turn_screen_on, Toast.LENGTH_SHORT).show()
                 } else {
-                    Toast.makeText(this@ScrcpyActivity, R.string.screen_off_unsupported, Toast.LENGTH_SHORT).show()
+                    val changed = manager.turnScreenOff()
+                    val after = manager.getRemoteScreenState()
+                    val detailsAfter = manager.getRemoteScreenDiagnostics()
+                    appendDiagnosticLog("MANUAL_SCREEN_OFF_RESULT", "requestedAction=turnOff, accepted=$changed, actualBefore=$before, actualAfter=$after, diagnosticsBefore={$detailsBefore}, diagnosticsAfter={$detailsAfter}, secureKeyguard=${manager.isSecureLockScreenShowing()}, displayPowerOffConfirmed=${manager.isDisplayPowerOffConfirmed()}")
+                    if (changed) {
+                        isScreenOff = true
+                        Toast.makeText(this@ScrcpyActivity, R.string.turn_screen_off, Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this@ScrcpyActivity, R.string.screen_off_unsupported, Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         }
@@ -1027,6 +1033,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
+        lifecycleScope.launch { appendConnectionSnapshot("ACTIVITY_RESUME_SNAPSHOT") }
         backgroundTimeoutJob?.cancel()
         backgroundTimeoutJob = null
         bgSilenceMonitorJob?.cancel()
@@ -1468,15 +1475,17 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     if (config.turnScreenOff && !isScreenOff) {
                         lifecycleScope.launch(Dispatchers.IO) {
                             val manager = scrcpyManager ?: return@launch
-                            val before = manager.getRemoteScreenState()
-                            val detailsBefore = manager.getRemoteScreenDiagnostics()
-                            manager.syncLockScreenState()
-                            val secure = manager.isSecureLockScreenShowing()
-                            val accepted = if (!secure) manager.turnScreenOff() else false
-                            val after = manager.getRemoteScreenState()
-                            val detailsAfter = manager.getRemoteScreenDiagnostics()
-                            if (accepted) isScreenOff = true
-                            appendDiagnosticLog("AUTO_SCREEN_OFF", "accepted=$accepted, stateBefore=$before, stateAfter=$after, diagnosticsBefore={$detailsBefore}, diagnosticsAfter={$detailsAfter}, secureKeyguard=$secure, configOff=${config.turnScreenOff}, control=${manager.hasControl()}, stream=${manager.isStreamingNow()}")
+                            screenActionMutex.withLock {
+                                val before = manager.getRemoteScreenState()
+                                val detailsBefore = manager.getRemoteScreenDiagnostics()
+                                manager.syncLockScreenState()
+                                val secure = manager.isSecureLockScreenShowing()
+                                val accepted = if (!secure) manager.turnScreenOff() else false
+                                val after = manager.getRemoteScreenState()
+                                val detailsAfter = manager.getRemoteScreenDiagnostics()
+                                if (accepted) isScreenOff = true
+                                appendDiagnosticLog("AUTO_SCREEN_OFF", "mode=h264, accepted=$accepted, stateBefore=$before, stateAfter=$after, diagnosticsBefore={$detailsBefore}, diagnosticsAfter={$detailsAfter}, secureKeyguard=$secure, configOff=${config.turnScreenOff}, uiFlagOff=$isScreenOff, control=${manager.hasControl()}, stream=${manager.isStreamingNow()}")
+                            }
                         }
                     }
 
@@ -1642,15 +1651,17 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
                             if (config.turnScreenOff && !isScreenOff && !mgr.isSecureLockScreenShowing()) {
                                 lifecycleScope.launch(Dispatchers.IO) {
-                                    val before = mgr.getRemoteScreenState()
-                                    val detailsBefore = mgr.getRemoteScreenDiagnostics()
-                                    mgr.syncLockScreenState()
-                                    val secure = mgr.isSecureLockScreenShowing()
-                                    val accepted = if (!secure) mgr.turnScreenOff() else false
-                                    val after = mgr.getRemoteScreenState()
-                                    val detailsAfter = mgr.getRemoteScreenDiagnostics()
-                                    if (accepted) isScreenOff = true
-                                    appendDiagnosticLog("AUTO_SCREEN_OFF", "mode=screenshot, accepted=$accepted, stateBefore=$before, stateAfter=$after, diagnosticsBefore={$detailsBefore}, diagnosticsAfter={$detailsAfter}, secureKeyguard=$secure, configOff=${config.turnScreenOff}, control=${mgr.hasControl()}, stream=${mgr.isStreamingNow()}")
+                                    screenActionMutex.withLock {
+                                        val before = mgr.getRemoteScreenState()
+                                        val detailsBefore = mgr.getRemoteScreenDiagnostics()
+                                        mgr.syncLockScreenState()
+                                        val secure = mgr.isSecureLockScreenShowing()
+                                        val accepted = if (!secure) mgr.turnScreenOff() else false
+                                        val after = mgr.getRemoteScreenState()
+                                        val detailsAfter = mgr.getRemoteScreenDiagnostics()
+                                        if (accepted) isScreenOff = true
+                                        appendDiagnosticLog("AUTO_SCREEN_OFF", "mode=screenshot, accepted=$accepted, stateBefore=$before, stateAfter=$after, diagnosticsBefore={$detailsBefore}, diagnosticsAfter={$detailsAfter}, secureKeyguard=$secure, configOff=${config.turnScreenOff}, uiFlagOff=$isScreenOff, control=${mgr.hasControl()}, stream=${mgr.isStreamingNow()}")
+                                    }
                                 }
                             }
                         }
@@ -1936,19 +1947,23 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     4 -> {
                         lifecycleScope.launch {
                             val manager = scrcpyManager
-                            val before = manager?.getRemoteScreenState() ?: ScrcpyManager.RemoteScreenState.UNKNOWN
-                            val requestedAction = if (screenState == ScrcpyManager.RemoteScreenState.OFF) "turnOn" else "turnOff"
-                            val accepted = if (manager == null) {
-                                false
-                            } else if (screenState == ScrcpyManager.RemoteScreenState.OFF) {
-                                manager.turnScreenOn()
-                                isScreenOff = false
-                                true
-                            } else {
-                                manager.turnScreenOff().also { if (it) isScreenOff = true }
+                            if (manager == null) return@launch
+                            screenActionMutex.withLock {
+                                val before = manager.getRemoteScreenState()
+                                val detailsBefore = manager.getRemoteScreenDiagnostics()
+                                val requestedAction = if (before == ScrcpyManager.RemoteScreenState.OFF) "turnOn" else "turnOff"
+                                appendDiagnosticLog("MENU_SCREEN_ACTION_BEGIN", "menuSnapshot=$screenState, actualBefore=$before, diagnosticsBefore={$detailsBefore}, requestedAction=$requestedAction, uiFlagOff=$isScreenOff, secureKeyguard=${manager.isSecureLockScreenShowing()}, control=${manager.hasControl()}")
+                                val accepted = if (before == ScrcpyManager.RemoteScreenState.OFF) {
+                                    manager.turnScreenOn()
+                                    isScreenOff = false
+                                    true
+                                } else {
+                                    manager.turnScreenOff().also { if (it) isScreenOff = true }
+                                }
+                                val after = manager.getRemoteScreenState()
+                                val detailsAfter = manager.getRemoteScreenDiagnostics()
+                                appendDiagnosticLog("MENU_SCREEN_ACTION_RESULT", "menuSnapshot=$screenState, actualBefore=$before, requestedAction=$requestedAction, accepted=$accepted, actualAfter=$after, diagnosticsAfter={$detailsAfter}, uiFlagOff=$isScreenOff, control=${manager.hasControl()}")
                             }
-                            val after = manager?.getRemoteScreenState() ?: ScrcpyManager.RemoteScreenState.UNKNOWN
-                            appendDiagnosticLog("MENU_SCREEN_ACTION", "menuSnapshot=$screenState, actualBefore=$before, requestedAction=$requestedAction, accepted=$accepted, actualAfter=$after, uiFlagOff=$isScreenOff, control=${manager?.hasControl()}, diagnostics=${manager?.getRemoteScreenDiagnostics() ?: "manager=unavailable"}")
                         }
                     }
                     5 -> {

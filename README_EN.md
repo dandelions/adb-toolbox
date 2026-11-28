@@ -160,7 +160,12 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## Changelog
 
-### v1.1.27 (Latest)
+### v1.1.28 (Latest)
+
+- Fixed screen menu actions using stale state by re-reading the actual state at click time and serializing automatic and manual screen operations.
+- Continued recording automatic screen-off, menu actions, and recovery timing to analyze ADB disconnects after screen-off.
+
+### v1.1.27
 
 - Enhanced diagnostics to record the actions shown by the interface at the time, including turn screen off/on and connect/disconnect headset, together with actual device state, operation success, and final state for mismatch analysis.
 
