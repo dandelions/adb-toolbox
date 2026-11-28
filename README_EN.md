@@ -160,7 +160,11 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## Changelog
 
-### v1.1.29 (Latest)
+### v1.1.30 (Latest)
+
+- Fixed GitHub Actions release conditions: branch builds now upload workflow artifacts only, while version-tag builds exclusively publish GitHub Releases, preventing concurrent asset upload failures.
+
+### v1.1.29
 
 - Fixed reconnection and return-to-mirroring startup so the default screen-off is applied from the actual device state before the video stream is established, rather than waiting for the first frame.
 - The first-frame stage verifies the state again and avoids sending a duplicate screen-off command when the display is already off.
