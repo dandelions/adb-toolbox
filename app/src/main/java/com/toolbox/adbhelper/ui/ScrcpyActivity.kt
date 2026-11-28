@@ -1809,14 +1809,28 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun showQuickMenuDialog() {
+        lifecycleScope.launch {
+            val screenState = withContext(Dispatchers.IO) {
+                scrcpyManager?.getRemoteScreenState() ?: ScrcpyManager.RemoteScreenState.UNKNOWN
+            }
+            showQuickMenuDialog(screenState)
+        }
+    }
+
+    private fun showQuickMenuDialog(screenState: ScrcpyManager.RemoteScreenState) {
         val headsetAction = if (VirtualHeadsetManager.isPluggedIn) getString(R.string.headset_unplug_action) else getString(R.string.headset_plug_action)
+        val screenAction = if (screenState == ScrcpyManager.RemoteScreenState.OFF) {
+            getString(R.string.mirror_screen_on_action)
+        } else {
+            getString(R.string.mirror_screen_off_action)
+        }
         val fullscreenAction = if (config.isFullscreen) getString(R.string.exit_fullscreen) else getString(R.string.toggle_fullscreen)
         val items = arrayOf(
             getString(R.string.mirror_menu_clipboard),
             getString(R.string.mirror_menu_blind_unlock),
             headsetAction,
             fullscreenAction,
-            getString(R.string.mirror_screen_power),
+            screenAction,
             getString(R.string.reset_controls),
             getString(R.string.toggle_mirror_mode),
             getString(R.string.mirror_menu_settings),
@@ -1848,7 +1862,19 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         applyFullscreen(config.isFullscreen)
                         saveConfig()
                     }
-                    4 -> toggleDeviceScreen()
+                    4 -> {
+                        lifecycleScope.launch {
+                            if (screenState == ScrcpyManager.RemoteScreenState.OFF) {
+                                scrcpyManager?.turnScreenOn()
+                                isScreenOff = false
+                            } else {
+                                if (scrcpyManager?.turnScreenOff() == true) {
+                                    isScreenOff = true
+                                }
+                            }
+                            refreshScreenStatus()
+                        }
+                    }
                     5 -> {
                         config.navPosition = NavPosition.BOTTOM
                         isFabMovedByUser = false

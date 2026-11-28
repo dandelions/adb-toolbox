@@ -17,9 +17,12 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.toolbox.adbhelper.App
 import com.toolbox.adbhelper.R
 import com.toolbox.adbhelper.core.DeviceManager
+import com.toolbox.adbhelper.core.adb.AdbClient
 import com.toolbox.adbhelper.core.model.DeviceInfo
 import com.toolbox.adbhelper.core.model.NavPosition
 import com.toolbox.adbhelper.core.model.ScrcpyPresets
+import com.toolbox.adbhelper.core.scrcpy.ScrcpyManager
+import com.toolbox.adbhelper.core.scrcpy.VirtualHeadsetManager
 import com.toolbox.adbhelper.databinding.ActivityMainBinding
 import com.toolbox.adbhelper.databinding.DialogScrcpySettingsBinding
 import kotlinx.coroutines.Dispatchers
@@ -196,6 +199,8 @@ class MainActivity : AppCompatActivity() {
             binding.tvDeviceStatus.text = getString(R.string.device_online_click_disconnect)
             binding.btnConnect.text = getString(R.string.disconnect)
             binding.cardDeviceInfo.visibility = View.VISIBLE
+            updateDeviceScreenPowerStatus(client)
+            updateDeviceHeadsetStatus()
 
             // 如果已经加载过当前设备信息，无需重复发起多条 shell 命令，避免 socket 竞争与阻塞
             if (lastLoadedDeviceId != dev.id) {
@@ -204,6 +209,8 @@ class MainActivity : AppCompatActivity() {
                         val info = withContext(Dispatchers.IO) { client.getDeviceInfo() }
                         lastLoadedDeviceId = dev.id
                         updateDeviceInfoUI(info)
+                        updateDeviceScreenPowerStatus(client)
+                        updateDeviceHeadsetStatus()
                     } catch (e: Exception) {
                         Log.w("MainActivity", "读取设备详细信息失败: ${e.message}")
                         // 注意：获取设备信息失败绝不能粗暴断开 ADB 全局连接！保持在线状态即可
@@ -217,6 +224,32 @@ class MainActivity : AppCompatActivity() {
             binding.btnConnect.text = getString(R.string.connect)
             binding.cardDeviceInfo.visibility = View.GONE
         }
+    }
+
+    private fun updateDeviceScreenPowerStatus(client: AdbClient) {
+        lifecycleScope.launch {
+            val state = withContext(Dispatchers.IO) {
+                ScrcpyManager(this@MainActivity, client).getRemoteScreenState()
+            }
+            binding.tvInfoScreenPower.setText(
+                when (state) {
+                    ScrcpyManager.RemoteScreenState.OFF -> R.string.screen_status_off
+                    ScrcpyManager.RemoteScreenState.DIMMED -> R.string.screen_status_dimmed
+                    ScrcpyManager.RemoteScreenState.ON -> R.string.screen_status_on
+                    ScrcpyManager.RemoteScreenState.UNKNOWN -> R.string.screen_status_query_failed
+                }
+            )
+        }
+    }
+
+    private fun updateDeviceHeadsetStatus() {
+        binding.tvInfoHeadset.setText(
+            if (VirtualHeadsetManager.isPluggedIn) {
+                R.string.headset_status_connected
+            } else {
+                R.string.headset_status_disconnected
+            }
+        )
     }
 
     private fun updateDeviceInfoUI(info: DeviceInfo) {

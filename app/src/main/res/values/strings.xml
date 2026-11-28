@@ -277,6 +277,8 @@
     <string name="exit_fullscreen">🔲 退出全屏显示</string>
     <string name="toggle_fullscreen">🔲 切换全屏显示</string>
     <string name="mirror_screen_power">📱 被控端熄屏/亮屏</string>
+    <string name="mirror_screen_on_action">📱 被控端亮屏</string>
+    <string name="mirror_screen_off_action">📱 被控端熄屏</string>
     <string name="toggle_mirror_mode">🔄 切换投屏模式 (流式/截图)</string>
     <string name="mirror_menu_settings">⚙️ 投屏设置</string>
     <string name="mirror_menu_clipboard">📋 剪贴板传输</string>
@@ -289,6 +291,10 @@
     <string name="screen_status_dimmed">屏幕状态: 暗屏显示</string>
     <string name="screen_status_on">屏幕状态: 亮屏显示</string>
     <string name="screen_status_unknown">屏幕状态: 未知</string>
+    <string name="screen_status_query_failed">屏幕状态: 查询失败</string>
+    <string name="headset_status_connected">虚拟耳机: 已接入</string>
+    <string name="headset_status_disconnected">虚拟耳机: 未接入</string>
+    <string name="headset_status_unknown">虚拟耳机: 未知</string>
     <string name="headset_plugged_toast">虚拟耳机已接入：被控端外放已静音</string>
     <string name="headset_unplugged_toast">虚拟耳机已拔出：被控端外放已恢复</string>
     <string name="wake_unlock_sent">已向对端发送唤醒与解锁指令</string>
