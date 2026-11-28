@@ -422,10 +422,8 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private fun exportDiagnosticLog(uri: Uri) {
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                if (!diagnosticLogFile.exists() || diagnosticLogFile.length() == 0L) {
-                    appendDiagnosticLog("EXPORT", "No prior events; current connection snapshot follows")
-                    appendConnectionSnapshot("EXPORT_SNAPSHOT")
-                }
+                appendDiagnosticLog("EXPORT_REQUEST", "userRequested=true")
+                appendConnectionSnapshot("EXPORT_SNAPSHOT")
                 contentResolver.openOutputStream(uri)?.use { output ->
                     synchronized(diagnosticLogLock) {
                         diagnosticLogFile.inputStream().use { input -> input.copyTo(output) }
@@ -1448,7 +1446,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
             localH = ch,
             onFirstFrame = { w, h ->
                 receivedFirstH264Frame = true
-                appendDiagnosticLog("H264_FIRST_FRAME", "size=${w}x${h}, screenOffSetting=${config.turnScreenOff}, uiScreenOff=$isScreenOff, headset=${VirtualHeadsetManager.isPluggedIn}")
+                appendDiagnosticLog("MIRRORING_STREAM_READY", "mode=h264, firstFrame=${w}x${h}, screenOffSetting=${config.turnScreenOff}, uiScreenOff=$isScreenOff, headset=${VirtualHeadsetManager.isPluggedIn}, stream=${manager.isStreamingNow()}, control=${manager.hasControl()}")
                 streamRetryCount = 0
                 watchdogJob?.cancel()
                 runOnUiThread {
@@ -1498,7 +1496,8 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         if (adbClient != null && adbClient.isConnected) {
                             lifecycleScope.launch {
                                 val ok = VirtualHeadsetManager.plugIn(adbClient)
-                                if (ok) updateHeadsetButtonUI(true)
+                                updateHeadsetButtonUI(VirtualHeadsetManager.isPluggedIn)
+                                appendDiagnosticLog("AUTO_HEADSET_PLUG", "requested=true, success=$ok, actual=${VirtualHeadsetManager.isPluggedIn}, muteConfig=${config.muteDeviceAudio}, adbConnected=${adbClient.isConnected}")
                             }
                         }
                     }
@@ -1643,10 +1642,15 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
                             if (config.turnScreenOff && !isScreenOff && !mgr.isSecureLockScreenShowing()) {
                                 lifecycleScope.launch(Dispatchers.IO) {
+                                    val before = mgr.getRemoteScreenState()
+                                    val detailsBefore = mgr.getRemoteScreenDiagnostics()
                                     mgr.syncLockScreenState()
-                                    if (!mgr.isSecureLockScreenShowing() && mgr.turnScreenOff()) {
-                                        isScreenOff = true
-                                    }
+                                    val secure = mgr.isSecureLockScreenShowing()
+                                    val accepted = if (!secure) mgr.turnScreenOff() else false
+                                    val after = mgr.getRemoteScreenState()
+                                    val detailsAfter = mgr.getRemoteScreenDiagnostics()
+                                    if (accepted) isScreenOff = true
+                                    appendDiagnosticLog("AUTO_SCREEN_OFF", "mode=screenshot, accepted=$accepted, stateBefore=$before, stateAfter=$after, diagnosticsBefore={$detailsBefore}, diagnosticsAfter={$detailsAfter}, secureKeyguard=$secure, configOff=${config.turnScreenOff}, control=${mgr.hasControl()}, stream=${mgr.isStreamingNow()}")
                                 }
                             }
                         }
@@ -1885,6 +1889,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
         } else {
             getString(R.string.mirror_screen_off_action)
         }
+        appendDiagnosticLog("MENU_OPEN", "screenActual=$screenState, screenMenuAction=${screenAction.replace("📱 ", "")}, screenUiFlagOff=$isScreenOff, headsetActual=${VirtualHeadsetManager.isPluggedIn}, headsetMenuAction=${headsetAction.replace("🎧 ", "")}, fullscreen=${config.isFullscreen}, streamMode=${if (isFallbackMode) "screenshot" else "h264"}")
         val fullscreenAction = if (config.isFullscreen) getString(R.string.exit_fullscreen) else getString(R.string.toggle_fullscreen)
         val items = arrayOf(
             getString(R.string.mirror_menu_clipboard),
@@ -1912,12 +1917,14 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         }
                         lifecycleScope.launch {
                             val before = VirtualHeadsetManager.isPluggedIn
-                            val newState = VirtualHeadsetManager.toggle(adbClient)
-                            config.muteDeviceAudio = newState
+                            val target = !before
+                            val success = if (target) VirtualHeadsetManager.plugIn(adbClient) else VirtualHeadsetManager.plugOut(adbClient)
+                            val after = VirtualHeadsetManager.isPluggedIn
+                            config.muteDeviceAudio = after
                             saveConfig()
-                            updateHeadsetButtonUI(newState)
-                            appendDiagnosticLog("HEADSET_TOGGLE_RESULT", "before=$before, after=$newState, operation=${if (newState) "plugIn" else "plugOut"}, adbConnected=${adbClient.isConnected}, screenOff=${scrcpyManager?.isScreenOffRequested()}")
-                            val tip = if (newState) getString(R.string.headset_plugged_toast) else getString(R.string.headset_unplugged_toast)
+                            updateHeadsetButtonUI(after)
+                            appendDiagnosticLog("HEADSET_TOGGLE_RESULT", "before=$before, target=$target, success=$success, after=$after, operation=${if (target) "plugIn" else "plugOut"}, adbConnected=${adbClient.isConnected}, screenOff=${scrcpyManager?.isScreenOffRequested()}")
+                            val tip = if (after) getString(R.string.headset_plugged_toast) else getString(R.string.headset_unplugged_toast)
                             Toast.makeText(this@ScrcpyActivity, tip, Toast.LENGTH_SHORT).show()
                         }
                     }
@@ -1928,15 +1935,21 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     }
                     4 -> {
                         lifecycleScope.launch {
-                            if (screenState == ScrcpyManager.RemoteScreenState.OFF) {
-                                scrcpyManager?.turnScreenOn()
+                            val manager = scrcpyManager
+                            val before = manager?.getRemoteScreenState() ?: ScrcpyManager.RemoteScreenState.UNKNOWN
+                            val requestedAction = if (screenState == ScrcpyManager.RemoteScreenState.OFF) "turnOn" else "turnOff"
+                            val accepted = if (manager == null) {
+                                false
+                            } else if (screenState == ScrcpyManager.RemoteScreenState.OFF) {
+                                manager.turnScreenOn()
                                 isScreenOff = false
+                                true
                             } else {
-                                if (scrcpyManager?.turnScreenOff() == true) {
-                                    isScreenOff = true
-                                }
+                                manager.turnScreenOff().also { if (it) isScreenOff = true }
                             }
-                                    }
+                            val after = manager?.getRemoteScreenState() ?: ScrcpyManager.RemoteScreenState.UNKNOWN
+                            appendDiagnosticLog("MENU_SCREEN_ACTION", "menuSnapshot=$screenState, actualBefore=$before, requestedAction=$requestedAction, accepted=$accepted, actualAfter=$after, uiFlagOff=$isScreenOff, control=${manager?.hasControl()}, diagnostics=${manager?.getRemoteScreenDiagnostics() ?: "manager=unavailable"}")
+                        }
                     }
                     5 -> {
                         config.navPosition = NavPosition.BOTTOM

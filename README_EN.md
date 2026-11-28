@@ -160,7 +160,11 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## Changelog
 
-### v1.1.26 (Latest)
+### v1.1.27 (Latest)
+
+- Enhanced diagnostics to record the actions shown by the interface at the time, including turn screen off/on and connect/disconnect headset, together with actual device state, operation success, and final state for mismatch analysis.
+
+### v1.1.26
 
 - Added remote connection diagnostics covering connection events, stream state, screen power and brightness, screen-off/on conditions and results, virtual headset operations, and errors.
 - Added plain-text diagnostic log export from the mirroring floating control menu for download and analysis.
