@@ -88,6 +88,8 @@ class ScrcpyManager(
     @Volatile
     private var isSecureKeyguardShowing: Boolean = false
     @Volatile
+    private var unsecuredKeyguardDismissAttempted: Boolean = false
+    @Volatile
     private var remoteSdkVersion: Int = 0
     @Volatile
     private var lastKeyguardCheckMs: Long = 0L
@@ -1256,26 +1258,44 @@ class ScrcpyManager(
                 "settings get secure lockscreen.disabled; settings get secure lockscreen.password_type",
                 3000
             ).lineSequence().map { it.trim() }.toList()
-            if (lockSettings.firstOrNull() == "1") return false
+            if (lockSettings.firstOrNull() == "1") {
+                dismissUnsecuredKeyguard(sdk)
+                return false
+            }
             val passwordType = lockSettings.getOrNull(1)?.toLongOrNull()
             if (passwordType != null) {
                 Log.d(TAG, "Keyguard showing=$showing, passwordType=$passwordType, sdk=$sdk")
+                if (passwordType <= 0) dismissUnsecuredKeyguard(sdk)
                 return passwordType > 0
             }
+            val secure = Regex("""(?m)^\s*secure=true\s*$""").containsMatchIn(output)
             if (sdk in 1..28) {
-                Log.d(TAG, "Android $sdk lock credential setting unavailable; treating keyguard as non-secure")
+                Log.d(TAG, "Android $sdk lock credential setting unavailable; secure=$secure")
+                if (!secure) dismissUnsecuredKeyguard(sdk)
                 return false
             }
 
-            Regex("""(?m)^\s*secure=true\s*$""").containsMatchIn(output)
+            secure
         } catch (e: Exception) {
             Log.d(TAG, "Unable to query secure keyguard state: ${e.message}")
             isSecureKeyguardShowing
         }
     }
 
+    private fun dismissUnsecuredKeyguard(sdk: Int) {
+        if (sdk !in 1..28 || unsecuredKeyguardDismissAttempted) return
+        unsecuredKeyguardDismissAttempted = true
+        try {
+            adbClient.executeShell("input keyevent 224; input keyevent 82", 3000)
+            Log.i(TAG, "Requested wake and MENU key to dismiss unsecured Android $sdk keyguard")
+        } catch (e: Exception) {
+            Log.w(TAG, "Dismiss unsecured Android $sdk keyguard failed: ${e.message}")
+        }
+    }
+
     private fun refreshSecureKeyguardState(): Boolean {
         isSecureKeyguardShowing = readSecureKeyguardState()
+        if (!isSecureKeyguardShowing) unsecuredKeyguardDismissAttempted = false
         lastKeyguardCheckMs = SystemClock.uptimeMillis()
         return isSecureKeyguardShowing
     }
