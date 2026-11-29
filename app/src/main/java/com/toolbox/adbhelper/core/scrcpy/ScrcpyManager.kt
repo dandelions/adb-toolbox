@@ -230,6 +230,10 @@ class ScrcpyManager(
 
     fun isSecureLockScreenShowing(): Boolean = isSecureKeyguardShowing
 
+    fun getRemoteSdkVersion(): Int = remoteSdkVersion
+
+    fun isRemoteStateInitialized(): Boolean = remoteSdkVersion > 0
+
     fun usesShellTouchInput(): Boolean = isSecureKeyguardShowing
 
     /**
@@ -467,11 +471,6 @@ class ScrcpyManager(
             var finalH = targetH
 
             try {
-                // 启动前确保清理对端残留的 scrcpy-server / screenrecord 进程，释放 localabstract:scrcpy 端口
-                try {
-                    adbClient.executeShell("pkill -9 -f com.genymobile.scrcpy.Server; pkill -9 -f screenrecord", 2000)
-                } catch (_: Exception) {}
-
                 // 1. 尝试使用官方 scrcpy-server (60fps, 极低延迟, 免装 APK)
                 val useScrcpyServer = ensureServerPushed()
                 if (useScrcpyServer) {

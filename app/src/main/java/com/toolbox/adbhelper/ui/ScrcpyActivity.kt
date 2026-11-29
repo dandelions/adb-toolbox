@@ -111,6 +111,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var isActivityResumed = false
     private var isActivityStopped = false
     private var isReconnecting = false
+    private var initialDeviceSetupInProgress = false
     private var reconnectAttempts = 0
     private var reconnectJob: Job? = null
     private var backgroundTimeoutJob: Job? = null
@@ -250,18 +251,25 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private fun initDeviceResolutionAndStart() {
         val manager = scrcpyManager ?: return
+        initialDeviceSetupInProgress = true
         lifecycleScope.launch(Dispatchers.IO) {
             manager.syncLockScreenState()
+            val legacyScreenshotMode = manager.getRemoteSdkVersion() in 1..28 && !manager.isSecureLockScreenShowing()
+            if (legacyScreenshotMode) {
+                userSelectedFallback = true
+                isScreenOff = false
+                appendDiagnosticLog("ANDROID_9_CAPTURE_MODE", "reason=legacy_scrcpy_server_stalls_after_first_frame, mode=screenshot, no_screen_power_command=true")
+            }
             val initialScreenState = manager.getRemoteScreenState()
             appendDiagnosticLog("RECONNECT_SCREEN_CHECK", "configOff=${config.turnScreenOff}, state=$initialScreenState, diagnostics={${manager.getRemoteScreenDiagnostics()}}, rememberedScreenOff=${manager.isScreenOffRequested()}, secureKeyguard=${manager.isSecureLockScreenShowing()}")
-            if (config.turnScreenOff && initialScreenState != ScrcpyManager.RemoteScreenState.OFF && !manager.isSecureLockScreenShowing()) {
+            if (!legacyScreenshotMode && config.turnScreenOff && initialScreenState != ScrcpyManager.RemoteScreenState.OFF && !manager.isSecureLockScreenShowing()) {
                 screenActionMutex.withLock {
                     val accepted = manager.turnScreenOff()
                     val stateAfter = manager.getRemoteScreenState()
                     isScreenOff = accepted
                     appendDiagnosticLog("RECONNECT_SCREEN_OFF", "accepted=$accepted, stateBefore=$initialScreenState, stateAfter=$stateAfter, diagnostics={${manager.getRemoteScreenDiagnostics()}}, secureKeyguard=${manager.isSecureLockScreenShowing()}")
                 }
-            } else if (!config.turnScreenOff && initialScreenState == ScrcpyManager.RemoteScreenState.OFF) {
+            } else if (!legacyScreenshotMode && !config.turnScreenOff && initialScreenState == ScrcpyManager.RemoteScreenState.OFF) {
                 manager.turnScreenOn()
                 isScreenOff = false
                 appendDiagnosticLog("RECONNECT_WAKE", "reason=screenOffSettingDisabled, stateAfter=${manager.getRemoteScreenState()}")
@@ -276,6 +284,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
             videoHeight = h
 
             withContext(Dispatchers.Main) {
+                initialDeviceSetupInProgress = false
                 if (scrcpyManager?.isSecureLockScreenShowing() == true) {
                     appendDiagnosticLog("SECURE_LOCK_SCREEN", "secureKeyguard=true; defer screen-off until unlocked")
                     // 需要密码时先只显示盲输界面，解锁后再建立投屏
@@ -284,7 +293,11 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     return@withContext
                 }
                 if (isActivityResumed && surfaceCreated && scrcpyManager?.isStreamingNow() != true) {
-                    startStreaming()
+                    if (manager.getRemoteSdkVersion() in 1..28 && !userSelectedFallback) {
+                        userSelectedFallback = true
+                        appendDiagnosticLog("ANDROID_9_CAPTURE_MODE", "reason=legacy_scrcpy_server_stalls_after_first_frame, mode=screenshot")
+                    }
+                    if (userSelectedFallback) startFallbackImageStream() else startStreaming()
                 }
             }
         }
@@ -1045,7 +1058,9 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
-        lifecycleScope.launch { appendConnectionSnapshot("ACTIVITY_RESUME_SNAPSHOT") }
+        if (!initialDeviceSetupInProgress) {
+            lifecycleScope.launch { appendConnectionSnapshot("ACTIVITY_RESUME_SNAPSHOT") }
+        }
         backgroundTimeoutJob?.cancel()
         backgroundTimeoutJob = null
         bgSilenceMonitorJob?.cancel()
@@ -1053,7 +1068,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         // 若此前因后台无声断开过音频，或音频未播放但配置开启，仅在连接有效时恢复音频通道
         val activeClient = DeviceManager.adbClient
-        if (activeClient != null && activeClient.isConnected && config.enableAudio && scrcpyManager?.isAudioPlaying() != true) {
+        if (activeClient != null && activeClient.isConnected && config.enableAudio && (scrcpyManager?.getRemoteSdkVersion() ?: 0) > 28 && scrcpyManager?.isAudioPlaying() != true) {
             wasAudioInterruptedByBgSilence = false
             scrcpyManager?.startAudioStream(
                 audioSource = config.audioSource,
@@ -1195,7 +1210,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
      * 检查 ADB 连接与 Surface 状态，自动恢复画面推流
      */
     private fun checkAndResumeStream() {
-        if (isActivityStopped) return
+        if (isActivityStopped || initialDeviceSetupInProgress) return
 
         // 1. 检查 ADB 连接状态
         val client = DeviceManager.adbClient
@@ -1229,7 +1244,23 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
             return
         }
 
-        // 4. 按照用户当前选择的模式拉起画面
+        // 4. Wait for the remote Android version before choosing a stream mode.
+        val manager = scrcpyManager ?: return
+        if (!manager.isRemoteStateInitialized()) {
+            userSelectedFallback = true
+            binding.pbLoading.visibility = View.VISIBLE
+            binding.tvStreamStatus.visibility = View.VISIBLE
+            binding.tvStreamStatus.text = getString(R.string.screen_mirror_restore_connection)
+            lifecycleScope.launch(Dispatchers.IO) {
+                manager.syncLockScreenState()
+                withContext(Dispatchers.Main) {
+                    if (isActivityResumed && !isActivityStopped) checkAndResumeStream()
+                }
+            }
+            return
+        }
+
+        // 5. 按照用户当前选择的模式拉起画面
         if (userSelectedFallback) {
             if (isFallbackMode && streamJob?.isActive == true) return
             startFallbackImageStream()
@@ -1409,6 +1440,12 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private fun startStreaming() {
         if (isActivityStopped) return
+        val legacyManager = scrcpyManager
+        if (legacyManager == null || legacyManager.getRemoteSdkVersion() <= 28) {
+            userSelectedFallback = true
+            startFallbackImageStream()
+            return
+        }
         isFallbackMode = false
         watchdogJob?.cancel()
         watchdogJob = null
@@ -1503,7 +1540,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     }
 
                     // 正常远程后平稳拉起音频流（错峰启动，杜绝底层并发争抢，且弹窗在主控端立即可见可点）
-                    if (config.enableAudio && scrcpyManager?.isAudioPlaying() != true) {
+                    if (config.enableAudio && (scrcpyManager?.getRemoteSdkVersion() ?: 0) > 28 && scrcpyManager?.isAudioPlaying() != true) {
                         scrcpyManager?.startAudioStream(
                             config.audioSource,
                             config.audioQualityMode,
@@ -1587,7 +1624,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
         watchdogJob?.cancel()
         watchdogJob = null
         scrcpyManager?.stopVideoStream()
-        if (config.enableAudio && scrcpyManager?.isAudioPlaying() != true) {
+        if (config.enableAudio && (scrcpyManager?.getRemoteSdkVersion() ?: 0) > 28 && scrcpyManager?.isAudioPlaying() != true) {
             scrcpyManager?.startAudioStream(
                 audioSource = config.audioSource,
                 qualityMode = config.audioQualityMode,
@@ -1662,7 +1699,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                             binding.tvStreamStatus.visibility = View.GONE
                             isFirst = false
 
-                            if (config.turnScreenOff) {
+                            if (config.turnScreenOff && mgr.getRemoteSdkVersion() !in 1..28) {
                                 lifecycleScope.launch(Dispatchers.IO) {
                                     screenActionMutex.withLock {
                                         val before = mgr.getRemoteScreenState()
