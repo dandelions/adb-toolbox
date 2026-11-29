@@ -40,9 +40,6 @@ class ScrcpyManager(
             "ConfirmCredential",
             "ConfirmLockPattern",
             "ConfirmLockPassword",
-            "KeyguardPin",
-            "KeyguardPassword",
-            "KeyguardPattern",
             "VerifyCredential",
             "SetOrConfirmCredentials",
             "ChooseLockPassword",
@@ -1248,8 +1245,23 @@ class ScrcpyManager(
             isDeviceScreenOn = !output.contains("SCREEN_STATE_OFF") && !output.contains("SCREEN_STATE_DOZE")
             val showing = Regex("""(?m)^\s*showing=true\s*$""").containsMatchIn(output) ||
                 Regex("""(?m)^\s*mIsShowing=true\s*$""").containsMatchIn(output)
+            if (!showing) return false
+
+            // Android 9 may report the keyguard window as showing even when the device
+            // has no credential. Use secure settings to distinguish that state.
+            val lockSettings = adbClient.executeShell(
+                "settings get secure lockscreen.disabled; settings get secure lockscreen.password_type",
+                3000
+            ).lineSequence().map { it.trim() }.toList()
+            if (lockSettings.firstOrNull() == "1") return false
+            val passwordType = lockSettings.getOrNull(1)?.toLongOrNull()
+            if (passwordType != null) {
+                Log.d(TAG, "Keyguard showing=${showing}, passwordType=$passwordType")
+                return passwordType > 0
+            }
+
             val secure = Regex("""(?m)^\s*secure=true\s*$""").containsMatchIn(output)
-            showing && secure
+            secure
         } catch (e: Exception) {
             Log.d(TAG, "Unable to query secure keyguard state: ${e.message}")
             isSecureKeyguardShowing

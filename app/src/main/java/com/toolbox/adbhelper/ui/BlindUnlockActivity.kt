@@ -212,8 +212,16 @@ class BlindUnlockActivity : AppCompatActivity() {
             )
             val showing = Regex("""(?m)^\s*showing=true\s*$""").containsMatchIn(output) ||
                 Regex("""(?m)^\s*mIsShowing=true\s*$""").containsMatchIn(output)
-            val secure = Regex("""(?m)^\s*secure=true\s*$""").containsMatchIn(output)
-            showing && secure
+            if (!showing) return false
+
+            val lockSettings = client.executeShell(
+                "settings get secure lockscreen.disabled; settings get secure lockscreen.password_type",
+                3000
+            ).lineSequence().map { it.trim() }.toList()
+            if (lockSettings.firstOrNull() == "1") return false
+            lockSettings.getOrNull(1)?.toLongOrNull()?.let { return it > 0 }
+
+            Regex("""(?m)^\s*secure=true\s*$""").containsMatchIn(output)
         } catch (_: Exception) {
             true
         }
