@@ -1249,34 +1249,36 @@ class ScrcpyManager(
             isDeviceScreenOn = !output.contains("SCREEN_STATE_OFF") && !output.contains("SCREEN_STATE_DOZE")
             val showing = Regex("""(?m)^\s*showing=true\s*$""").containsMatchIn(output) ||
                 Regex("""(?m)^\s*mIsShowing=true\s*$""").containsMatchIn(output)
+            val sdk = adbClient.executeShell("getprop ro.build.version.sdk", 3000)
+                .trim().toIntOrNull() ?: remoteSdkVersion
+            if (sdk > 0) remoteSdkVersion = sdk
+
+            // Read credential settings before relying on the window-policy showing flag;
+            // Android 9 can report showing=false while its display is asleep.
+            val lockSettings = adbClient.executeShell(
+                "settings get secure lockscreen.disabled; settings get secure lockscreen.password_type",
+                3000
+            ).lineSequence().map { it.trim() }.toList()
+            val unsecured = lockSettings.firstOrNull() == "1" ||
+                lockSettings.getOrNull(1)?.toLongOrNull()?.let { it <= 0 } == true
+            if (unsecured && sdk in 1..28) {
+                if (showing || !isDeviceScreenOn) dismissUnsecuredKeyguard(sdk)
+                if (!showing && isDeviceScreenOn) unsecuredKeyguardWasShowing = false
+                return false
+            }
             if (!showing) {
                 unsecuredKeyguardWasShowing = false
                 return false
             }
 
-            // Android 9 may report the keyguard window as showing even when the device
-            // has no credential. Use secure settings to distinguish that state.
-            val sdk = adbClient.executeShell("getprop ro.build.version.sdk", 3000)
-                .trim().toIntOrNull() ?: remoteSdkVersion
-            if (sdk > 0) remoteSdkVersion = sdk
-            val lockSettings = adbClient.executeShell(
-                "settings get secure lockscreen.disabled; settings get secure lockscreen.password_type",
-                3000
-            ).lineSequence().map { it.trim() }.toList()
-            if (lockSettings.firstOrNull() == "1") {
-                dismissUnsecuredKeyguard(sdk)
-                return false
-            }
             val passwordType = lockSettings.getOrNull(1)?.toLongOrNull()
             if (passwordType != null) {
                 Log.d(TAG, "Keyguard showing=$showing, passwordType=$passwordType, sdk=$sdk")
-                if (passwordType <= 0) dismissUnsecuredKeyguard(sdk)
                 return passwordType > 0
             }
             val secure = Regex("""(?m)^\s*secure=true\s*$""").containsMatchIn(output)
             if (sdk in 1..28) {
                 Log.d(TAG, "Android $sdk lock credential setting unavailable; secure=$secure")
-                if (!secure) dismissUnsecuredKeyguard(sdk)
                 return false
             }
 
@@ -1288,24 +1290,13 @@ class ScrcpyManager(
     }
 
     private fun dismissUnsecuredKeyguard(sdk: Int) {
-        if (sdk !in 1..28) return
-        val now = SystemClock.uptimeMillis()
-        if (unsecuredKeyguardWasShowing && now - lastUnsecuredKeyguardDismissMs < 5_000L) return
+        if (sdk !in 1..28 || unsecuredKeyguardWasShowing) return
         unsecuredKeyguardWasShowing = true
-        lastUnsecuredKeyguardDismissMs = now
+        lastUnsecuredKeyguardDismissMs = SystemClock.uptimeMillis()
         try {
-            val size = adbClient.executeShell("wm size", 3000)
-            val match = Regex("(\\d+)x(\\d+)").find(size)
-            val width = match?.groupValues?.get(1)?.toIntOrNull() ?: 1080
-            val height = match?.groupValues?.get(2)?.toIntOrNull() ?: 1920
-            val x = width / 2
-            val startY = (height * 0.85).toInt()
-            val endY = (height * 0.2).toInt()
-            adbClient.executeShell(
-                "input keyevent 224; input swipe $x $startY $x $endY 350",
-                5000
-            )
-            Log.i(TAG, "Requested wake and upward swipe to dismiss unsecured Android $sdk keyguard")
+            // On the tested Android 9 device, MENU exits the no-credential keyguard.
+            adbClient.executeShell("input keyevent 224; input keyevent 82", 3000)
+            Log.i(TAG, "Requested wake and MENU key to dismiss unsecured Android $sdk keyguard")
         } catch (e: Exception) {
             Log.w(TAG, "Dismiss unsecured Android $sdk keyguard failed: ${e.message}")
         }
