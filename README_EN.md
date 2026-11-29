@@ -160,7 +160,11 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## Changelog
 
-### v1.1.30 (Latest)
+### v1.1.31 (Latest)
+
+- Added an Android power-key fallback for Android 11+ when the scrcpy display power-mode request is ignored, preventing brightness-only dimming from being reported as a successful screen-off.
+
+### v1.1.30
 
 - Fixed GitHub Actions release conditions: branch builds now upload workflow artifacts only, while version-tag builds exclusively publish GitHub Releases, preventing concurrent asset upload failures.
 

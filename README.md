@@ -144,7 +144,10 @@ cd adb-toolbox
 
 ## 📝 变更日志
 
-### v1.1.30 (Latest)
+### v1.1.31 (Latest)
+- **修复**：Android 11 及以上设备在 scrcpy 电源模式未生效时使用被控端电源键兜底，避免只降到最低亮度而没有真正熄屏。
+
+### v1.1.30
 - **修复**：调整 GitHub Actions 发布条件，分支构建只上传 Actions 工件，版本标签构建独占 GitHub Release 发布，避免并发上传资产失败。
 
 ### v1.1.29

@@ -1588,9 +1588,9 @@ class ScrcpyManager(
         }
 
         var poweredOff = isDisplayStateOff()
-        if (!poweredOff && remoteSdkVersion >= 34) {
-            // Android 14 devices may ignore SurfaceControl power mode from the scrcpy server.
-            // The ADB power key turns the panel off while svc power stayon keeps the stream alive.
+        if (!poweredOff && remoteSdkVersion >= 30 && !isDisplayStateOff()) {
+            // Some Android 11+ OEM builds ignore the scrcpy SurfaceControl power-mode request.
+            // Use the ADB power key only after confirming the display is still on; stay-on keeps streaming alive.
             try {
                 adbClient.executeShell("input keyevent 26", 3000)
                 kotlinx.coroutines.delay(250)
