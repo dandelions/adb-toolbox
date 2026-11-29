@@ -1249,6 +1249,9 @@ class ScrcpyManager(
 
             // Android 9 may report the keyguard window as showing even when the device
             // has no credential. Use secure settings to distinguish that state.
+            val sdk = adbClient.executeShell("getprop ro.build.version.sdk", 3000)
+                .trim().toIntOrNull() ?: remoteSdkVersion
+            if (sdk > 0) remoteSdkVersion = sdk
             val lockSettings = adbClient.executeShell(
                 "settings get secure lockscreen.disabled; settings get secure lockscreen.password_type",
                 3000
@@ -1256,12 +1259,15 @@ class ScrcpyManager(
             if (lockSettings.firstOrNull() == "1") return false
             val passwordType = lockSettings.getOrNull(1)?.toLongOrNull()
             if (passwordType != null) {
-                Log.d(TAG, "Keyguard showing=${showing}, passwordType=$passwordType")
+                Log.d(TAG, "Keyguard showing=$showing, passwordType=$passwordType, sdk=$sdk")
                 return passwordType > 0
             }
+            if (sdk in 1..28) {
+                Log.d(TAG, "Android $sdk lock credential setting unavailable; treating keyguard as non-secure")
+                return false
+            }
 
-            val secure = Regex("""(?m)^\s*secure=true\s*$""").containsMatchIn(output)
-            secure
+            Regex("""(?m)^\s*secure=true\s*$""").containsMatchIn(output)
         } catch (e: Exception) {
             Log.d(TAG, "Unable to query secure keyguard state: ${e.message}")
             isSecureKeyguardShowing
@@ -1274,7 +1280,7 @@ class ScrcpyManager(
         return isSecureKeyguardShowing
     }
 
-    fun isCredentialPromptVisible(): Boolean = isCredentialPromptShowing
+    fun isCredentialPromptVisible(): Boolean = remoteSdkVersion >= 29 && isCredentialPromptShowing
 
     /**
      * 系统级密码弹窗（安装应用、修改安全设置等）同样禁止采集，
