@@ -88,7 +88,9 @@ class ScrcpyManager(
     @Volatile
     private var isSecureKeyguardShowing: Boolean = false
     @Volatile
-    private var unsecuredKeyguardDismissAttempted: Boolean = false
+    private var unsecuredKeyguardWasShowing: Boolean = false
+    @Volatile
+    private var lastUnsecuredKeyguardDismissMs: Long = 0L
     @Volatile
     private var remoteSdkVersion: Int = 0
     @Volatile
@@ -1247,7 +1249,10 @@ class ScrcpyManager(
             isDeviceScreenOn = !output.contains("SCREEN_STATE_OFF") && !output.contains("SCREEN_STATE_DOZE")
             val showing = Regex("""(?m)^\s*showing=true\s*$""").containsMatchIn(output) ||
                 Regex("""(?m)^\s*mIsShowing=true\s*$""").containsMatchIn(output)
-            if (!showing) return false
+            if (!showing) {
+                unsecuredKeyguardWasShowing = false
+                return false
+            }
 
             // Android 9 may report the keyguard window as showing even when the device
             // has no credential. Use secure settings to distinguish that state.
@@ -1283,11 +1288,24 @@ class ScrcpyManager(
     }
 
     private fun dismissUnsecuredKeyguard(sdk: Int) {
-        if (sdk !in 1..28 || unsecuredKeyguardDismissAttempted) return
-        unsecuredKeyguardDismissAttempted = true
+        if (sdk !in 1..28) return
+        val now = SystemClock.uptimeMillis()
+        if (unsecuredKeyguardWasShowing && now - lastUnsecuredKeyguardDismissMs < 5_000L) return
+        unsecuredKeyguardWasShowing = true
+        lastUnsecuredKeyguardDismissMs = now
         try {
-            adbClient.executeShell("input keyevent 224; input keyevent 82", 3000)
-            Log.i(TAG, "Requested wake and MENU key to dismiss unsecured Android $sdk keyguard")
+            val size = adbClient.executeShell("wm size", 3000)
+            val match = Regex("(\\d+)x(\\d+)").find(size)
+            val width = match?.groupValues?.get(1)?.toIntOrNull() ?: 1080
+            val height = match?.groupValues?.get(2)?.toIntOrNull() ?: 1920
+            val x = width / 2
+            val startY = (height * 0.85).toInt()
+            val endY = (height * 0.2).toInt()
+            adbClient.executeShell(
+                "input keyevent 224; input swipe $x $startY $x $endY 350",
+                5000
+            )
+            Log.i(TAG, "Requested wake and upward swipe to dismiss unsecured Android $sdk keyguard")
         } catch (e: Exception) {
             Log.w(TAG, "Dismiss unsecured Android $sdk keyguard failed: ${e.message}")
         }
@@ -1295,7 +1313,6 @@ class ScrcpyManager(
 
     private fun refreshSecureKeyguardState(): Boolean {
         isSecureKeyguardShowing = readSecureKeyguardState()
-        if (!isSecureKeyguardShowing) unsecuredKeyguardDismissAttempted = false
         lastKeyguardCheckMs = SystemClock.uptimeMillis()
         return isSecureKeyguardShowing
     }
