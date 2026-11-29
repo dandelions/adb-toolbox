@@ -45,6 +45,8 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
         setSupportActionBar(binding.toolbar)
+        val packageInfo = packageManager.getPackageInfo(packageName, 0)
+        binding.tvAppVersion.text = getString(R.string.app_version, packageInfo.versionName ?: "-")
 
         initViews()
     }

@@ -184,10 +184,10 @@ class ScrcpyManager(
                 "dumpsys SurfaceFlinger 2>/dev/null | grep -m1 powerMode",
                 3000
             )
-            if (display.contains("powerMode=Off", ignoreCase = true)) {
+            if (isDisplayPowerOff(display)) {
                 return@withContext RemoteScreenState.OFF
             }
-            if (!display.contains("powerMode=On", ignoreCase = true)) {
+            if (!isDisplayPowerOn(display)) {
                 return@withContext RemoteScreenState.UNKNOWN
             }
 
@@ -1588,15 +1588,15 @@ class ScrcpyManager(
         }
 
         var poweredOff = isDisplayStateOff()
-        if (!poweredOff && remoteSdkVersion >= 30 && !isDisplayStateOff()) {
-            // Some Android 11+ OEM builds ignore the scrcpy SurfaceControl power-mode request.
+        if (!poweredOff && !isDisplayStateOff()) {
+            // Some devices ignore the scrcpy SurfaceControl power-mode request.
             // Use the ADB power key only after confirming the display is still on; stay-on keeps streaming alive.
             try {
                 adbClient.executeShell("input keyevent 26", 3000)
                 kotlinx.coroutines.delay(250)
                 poweredOff = isDisplayStateOff()
             } catch (e: Exception) {
-                Log.w(TAG, "Android 14 power-key screen-off fallback failed: ${e.message}")
+                Log.w(TAG, "Power-key screen-off fallback failed: ${e.message}")
             }
         }
         if (poweredOff) {
@@ -1611,14 +1611,22 @@ class ScrcpyManager(
         return@withContext false
     }
 
-    /** 直接读取显示面板状态，显示电源关闭后 dumpsys 会变为 state OFF */
+    private fun isDisplayPowerOff(output: String): Boolean =
+        output.contains("powerMode=Off", ignoreCase = true) ||
+            Regex("powerMode\\s*=\\s*0\\b", RegexOption.IGNORE_CASE).containsMatchIn(output)
+
+    private fun isDisplayPowerOn(output: String): Boolean =
+        output.contains("powerMode=On", ignoreCase = true) ||
+            Regex("powerMode\\s*=\\s*2\\b", RegexOption.IGNORE_CASE).containsMatchIn(output)
+
+    /** 直接读取显示面板状态，兼容 SurfaceFlinger 的文字和数字 powerMode 输出 */
     private fun isDisplayStateOff(): Boolean {
         return try {
             val out = adbClient.executeShell(
                 "dumpsys SurfaceFlinger 2>/dev/null | grep -m1 powerMode",
                 3000
             )
-            out.contains("powerMode=Off", ignoreCase = true)
+            isDisplayPowerOff(out)
         } catch (e: Exception) {
             Log.w(TAG, "Read display power state failed: ${e.message}")
             false
