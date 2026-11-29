@@ -181,26 +181,29 @@ class ScrcpyManager(
 
     suspend fun getRemoteScreenState(): RemoteScreenState = withContext(Dispatchers.IO) {
         try {
+            val power = adbClient.executeShell(
+                "dumpsys power 2>/dev/null | grep -E -m1 'Display Power: state=|mWakefulness='",
+                3000
+            )
+            if (Regex("Display Power:\\s*state=OFF", RegexOption.IGNORE_CASE).containsMatchIn(power) ||
+                Regex("mWakefulness=Asleep", RegexOption.IGNORE_CASE).containsMatchIn(power)
+            ) {
+                return@withContext RemoteScreenState.OFF
+            }
+            if (Regex("Display Power:\\s*state=ON", RegexOption.IGNORE_CASE).containsMatchIn(power) ||
+                Regex("mWakefulness=Awake", RegexOption.IGNORE_CASE).containsMatchIn(power)
+            ) {
+                return@withContext RemoteScreenState.ON
+            }
+
             val display = adbClient.executeShell(
                 "dumpsys SurfaceFlinger 2>/dev/null | grep -m1 powerMode",
                 3000
             )
-            if (isDisplayPowerOff(display)) {
-                return@withContext RemoteScreenState.OFF
-            }
-            if (!isDisplayPowerOn(display)) {
-                return@withContext RemoteScreenState.UNKNOWN
-            }
-
-            val brightness = adbClient.executeShell(
-                "settings get system screen_brightness_float; settings get system screen_brightness",
-                3000
-            ).lineSequence().mapNotNull { it.trim().toFloatOrNull() }.firstOrNull()
             when {
-                brightness == null -> RemoteScreenState.ON
-                brightness <= 0.01f -> RemoteScreenState.DIMMED
-                brightness <= 3f -> RemoteScreenState.DIMMED
-                else -> RemoteScreenState.ON
+                isDisplayPowerOff(display) -> RemoteScreenState.OFF
+                isDisplayPowerOn(display) -> RemoteScreenState.ON
+                else -> RemoteScreenState.UNKNOWN
             }
         } catch (e: Exception) {
             Log.w(TAG, "Read remote screen state failed: ${e.message}")

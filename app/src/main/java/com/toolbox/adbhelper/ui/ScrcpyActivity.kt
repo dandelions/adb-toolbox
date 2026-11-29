@@ -262,7 +262,10 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
             }
             val initialScreenState = manager.getRemoteScreenState()
             appendDiagnosticLog("RECONNECT_SCREEN_CHECK", "configOff=${config.turnScreenOff}, state=$initialScreenState, diagnostics={${manager.getRemoteScreenDiagnostics()}}, rememberedScreenOff=${manager.isScreenOffRequested()}, secureKeyguard=${manager.isSecureLockScreenShowing()}")
-            if (!legacyScreenshotMode && config.turnScreenOff && initialScreenState != ScrcpyManager.RemoteScreenState.OFF && !manager.isSecureLockScreenShowing()) {
+            if (!legacyScreenshotMode && config.turnScreenOff &&
+                initialScreenState in setOf(ScrcpyManager.RemoteScreenState.ON, ScrcpyManager.RemoteScreenState.DIMMED) &&
+                !manager.isSecureLockScreenShowing()
+            ) {
                 screenActionMutex.withLock {
                     val accepted = manager.turnScreenOff()
                     val stateAfter = manager.getRemoteScreenState()
@@ -1529,7 +1532,8 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                                 val detailsBefore = manager.getRemoteScreenDiagnostics()
                                 manager.syncLockScreenState()
                                 val secure = manager.isSecureLockScreenShowing()
-                                val shouldSendOff = before != ScrcpyManager.RemoteScreenState.OFF
+                                val shouldSendOff = before == ScrcpyManager.RemoteScreenState.ON ||
+                                    before == ScrcpyManager.RemoteScreenState.DIMMED
                                 val accepted = if (!secure && shouldSendOff) manager.turnScreenOff() else before == ScrcpyManager.RemoteScreenState.OFF
                                 val after = manager.getRemoteScreenState()
                                 val detailsAfter = manager.getRemoteScreenDiagnostics()
@@ -1706,7 +1710,8 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                                         val detailsBefore = mgr.getRemoteScreenDiagnostics()
                                         mgr.syncLockScreenState()
                                         val secure = mgr.isSecureLockScreenShowing()
-                                        val shouldSendOff = before != ScrcpyManager.RemoteScreenState.OFF
+                                        val shouldSendOff = before == ScrcpyManager.RemoteScreenState.ON ||
+                                            before == ScrcpyManager.RemoteScreenState.DIMMED
                                         val accepted = if (!secure && shouldSendOff) mgr.turnScreenOff() else before == ScrcpyManager.RemoteScreenState.OFF
                                         val after = mgr.getRemoteScreenState()
                                         val detailsAfter = mgr.getRemoteScreenDiagnostics()
