@@ -1294,9 +1294,11 @@ class ScrcpyManager(
         unsecuredKeyguardWasShowing = true
         lastUnsecuredKeyguardDismissMs = SystemClock.uptimeMillis()
         try {
-            // On the tested Android 9 device, MENU exits the no-credential keyguard.
-            adbClient.executeShell("input keyevent 224; input keyevent 82", 3000)
-            Log.i(TAG, "Requested wake and MENU key to dismiss unsecured Android $sdk keyguard")
+            // Android 9 rejects multiple input commands in one ADB shell request.
+            adbClient.executeShell("input keyevent 224", 3000)
+            Thread.sleep(500)
+            adbClient.executeShell("input keyevent 82", 3000)
+            Log.i(TAG, "Requested separate wake and MENU keys to dismiss unsecured Android $sdk keyguard")
         } catch (e: Exception) {
             Log.w(TAG, "Dismiss unsecured Android $sdk keyguard failed: ${e.message}")
         }
