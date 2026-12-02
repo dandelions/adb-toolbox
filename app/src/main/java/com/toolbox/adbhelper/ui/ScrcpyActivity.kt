@@ -118,6 +118,10 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var streamRetryCount = 0
     private var isFabMovedByUser = false
     private var wasAudioInterruptedByBgSilence = false
+    private var originalUserRotation: Int? = null
+    private var originalAccelerometerRotation: Int? = null
+    @Volatile
+    private var remoteOrientationChanged = false
     private var bgSilenceMonitorJob: Job? = null
     private val diagnosticLogLock = Any()
     private val diagnosticLogFile: File by lazy { File(filesDir, "remote_diagnostic_${System.currentTimeMillis()}.log") }
@@ -2079,6 +2083,16 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private fun setRemoteOrientation(client: AdbClient, landscape: Boolean) {
         val sdk = client.executeShell("getprop ro.build.version.sdk", 3000)
             .trim().toIntOrNull() ?: 0
+        if (originalUserRotation == null) {
+            originalUserRotation = client.executeShell("settings get system user_rotation", 3000)
+                .trim().toIntOrNull()
+            originalAccelerometerRotation = client.executeShell("settings get system accelerometer_rotation", 3000)
+                .trim().toIntOrNull()
+            appendDiagnosticLog(
+                "REMOTE_ORIENTATION_ORIGINAL",
+                "userRotation=$originalUserRotation, accelerometerRotation=$originalAccelerometerRotation"
+            )
+        }
         val beforeState = readRemoteOrientationState(client)
         val targetRotation = if (landscape) 1 else 0
         val commandResults = mutableListOf<String>()
@@ -2123,6 +2137,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
         if (afterState.isLandscape != landscape) {
             error("${commandResults.joinToString("; ")}; actualRotation=${afterState.rotation}")
         }
+        remoteOrientationChanged = true
         appendDiagnosticLog(
             "REMOTE_ORIENTATION_CHANGED",
             "sdk=$sdk, before=${beforeState.rotation}, after=${afterState.rotation}, targetLandscape=$landscape, commands=${commandResults.joinToString(";")}, afterState=${readRemoteOrientationDiagnostics(client)}, adbConnected=${client.isConnected}"
@@ -2389,6 +2404,31 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
         AudioPlaybackService.stop(this)
         AudioPlaybackService.onServiceStopRequested = null
         val client = DeviceManager.adbClient
+        if (remoteOrientationChanged && client != null && client.isConnected) {
+            Thread({
+                try {
+                    val userRotation = originalUserRotation ?: 0
+                    val accelerometerRotation = originalAccelerometerRotation ?: 0
+                    client.executeShell("settings put system accelerometer_rotation 0", 3000)
+                    if (client.executeShell("getprop ro.build.version.sdk", 3000).trim().toIntOrNull()?.let { it >= 29 } == true) {
+                        val result = runOrientationCommand(client, "wm user-rotation lock $userRotation")
+                        if (isUnknownShellCommand(result)) {
+                            runOrientationCommand(client, "wm set-user-rotation lock $userRotation")
+                        }
+                    } else {
+                        applyLegacyRemoteOrientation(client, userRotation)
+                    }
+                    client.executeShell("settings put system user_rotation $userRotation", 3000)
+                    client.executeShell("settings put system accelerometer_rotation $accelerometerRotation", 3000)
+                    appendDiagnosticLog(
+                        "REMOTE_ORIENTATION_RESTORED",
+                        "userRotation=$userRotation, accelerometerRotation=$accelerometerRotation, state=${readRemoteOrientationDiagnostics(client)}"
+                    )
+                } catch (error: Exception) {
+                    appendDiagnosticLog("REMOTE_ORIENTATION_RESTORE_FAILED", "error=${error.message}")
+                }
+            }, "RemoteOrientationRestore").start()
+        }
         if (VirtualHeadsetManager.isPluggedIn && client != null && client.isConnected) {
             Thread({
                 try {
