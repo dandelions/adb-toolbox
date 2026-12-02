@@ -299,6 +299,9 @@
     <string name="screen_status_on">Screen: On</string>
     <string name="screen_status_unknown">Screen: Unknown</string>
     <string name="screen_status_query_failed">Screen: Query failed</string>
+    <string name="device_screen_off_action">Turn remote screen off</string>
+    <string name="device_screen_off_success">Remote screen turned off</string>
+    <string name="device_screen_off_failed">Failed to turn remote screen off: %1$s</string>
     <string name="headset_status_connected">Virtual headset: Connected</string>
     <string name="headset_status_disconnected">Virtual headset: Disconnected</string>
     <string name="headset_status_unknown">Virtual headset: Unknown</string>
