@@ -273,6 +273,9 @@
     <string name="headset_disconnected_content_description">虚拟耳机（已断开，被控端外放）</string>
     <string name="reset_controls">重置控制栏与悬浮球位置</string>
     <string name="exit_mirror">退出投屏</string>
+    <string name="confirm_exit_mirror_title">确认返回</string>
+    <string name="confirm_exit_mirror_message">确定要返回并退出当前投屏吗？远端屏幕将按当前设置处理。</string>
+    <string name="confirm_exit_mirror">确认返回</string>
     <string name="headset_unplug_action">🎧 拔出虚拟耳机 (恢复外放)</string>
     <string name="headset_plug_action">🎧 接入虚拟耳机 (静音对端外放)</string>
     <string name="exit_fullscreen">🔲 退出全屏显示</string>

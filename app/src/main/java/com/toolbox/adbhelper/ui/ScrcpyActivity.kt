@@ -2174,49 +2174,50 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private fun requestExit() {
         if (exitRequested) return
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.confirm_exit_mirror_title)
+            .setMessage(R.string.confirm_exit_mirror_message)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.confirm_exit_mirror) { _, _ -> confirmExit() }
+            .show()
+    }
+
+    private fun confirmExit() {
+        if (exitRequested) return
         exitRequested = true
         appendDiagnosticLog(
             "EXIT_REQUEST",
             "configOff=${config.turnScreenOff}, uiScreenOff=$isScreenOff, managerRequested=${scrcpyManager?.isScreenOffRequested()}"
         )
-        lifecycleScope.launch(Dispatchers.IO) {
+
+        // 先关闭当前页面，避免等待远端电源状态导致返回卡顿；清理在独立线程继续执行。
+        val manager = scrcpyManager
+        val shouldKeepScreenOff = config.turnScreenOff || isScreenOff || manager?.isScreenOffRequested() == true
+        finish()
+        Thread({
             try {
-                val manager = scrcpyManager
-                val shouldKeepScreenOff = config.turnScreenOff || isScreenOff || manager?.isScreenOffRequested() == true
-                withTimeoutOrNull(1_800L) {
-                    if (manager != null && shouldKeepScreenOff && !manager.isSecureLockScreenShowing()) {
-                        screenActionMutex.withLock {
-                            val before = manager.getRemoteScreenState()
-                            val accepted = manager.turnScreenOff()
-                            val after = manager.getRemoteScreenState()
-                            isScreenOff = accepted
-                            appendDiagnosticLog(
-                                "EXIT_SCREEN_OFF",
-                                "accepted=$accepted, before=$before, after=$after, diagnostics=${manager.getRemoteScreenDiagnostics()}"
-                            )
+                if (manager != null && shouldKeepScreenOff && !manager.isSecureLockScreenShowing()) {
+                    kotlinx.coroutines.runBlocking {
+                        withTimeoutOrNull(900L) {
+                            screenActionMutex.withLock {
+                                val accepted = manager.turnScreenOff()
+                                isScreenOff = accepted
+                                appendDiagnosticLog("EXIT_SCREEN_OFF", "accepted=$accepted, diagnostics=${manager.getRemoteScreenDiagnostics()}")
+                            }
                         }
-                    } else {
-                        appendDiagnosticLog(
-                            "EXIT_SCREEN_OFF_SKIPPED",
-                            "manager=${manager != null}, configOff=${config.turnScreenOff}, keepOff=$shouldKeepScreenOff, secureKeyguard=${manager?.isSecureLockScreenShowing()}"
-                        )
                     }
-                    scrcpyManager?.stopVideoStream()
-                    val confirmedOff = if (manager != null && shouldKeepScreenOff) {
-                        withTimeoutOrNull(450L) { manager.ensureScreenOffAfterStreamStop() } ?: false
-                    } else {
-                        false
+                }
+                manager?.stopVideoStream()
+                if (manager != null && shouldKeepScreenOff) {
+                    kotlinx.coroutines.runBlocking {
+                        withTimeoutOrNull(350L) { manager.ensureScreenOffAfterStreamStop() }
                     }
-                    appendDiagnosticLog("EXIT_SCREEN_OFF_FINAL", "confirmed=$confirmedOff")
-                } ?: appendDiagnosticLog("EXIT_TIMEOUT", "screen-off cleanup exceeded 1800ms")
+                }
+                appendDiagnosticLog("EXIT_SCREEN_OFF_FINAL", "backgroundCleanup=true")
             } catch (error: Exception) {
                 appendDiagnosticLog("EXIT_FAILED", "error=${error.message ?: error.javaClass.simpleName}")
-            } finally {
-                withContext(Dispatchers.Main) {
-                    finish()
-                }
             }
-        }
+        }, "RemoteExitCleanup").start()
     }
 
     private fun setRemoteOrientation(client: AdbClient, landscape: Boolean) {
