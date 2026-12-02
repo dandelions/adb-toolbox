@@ -323,6 +323,15 @@
         </com.google.android.material.textfield.TextInputLayout>
 
         <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnRemoteOrientation"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="@string/remote_orientation_settings"
+            android:textColor="@color/on_primary"
+            app:backgroundTint="@color/primary" />
+
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/btnApplySettings"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

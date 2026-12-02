@@ -282,6 +282,8 @@
     <string name="mirror_screen_off_action">📱 被控端熄屏</string>
     <string name="set_landscape_action">↔️ 设置为横屏</string>
     <string name="set_portrait_action">↕️ 设置为竖屏</string>
+    <string name="remote_orientation_settings">调整被控端方向</string>
+    <string name="choose_remote_orientation">选择被控端屏幕方向</string>
     <string name="toggle_mirror_mode">🔄 切换投屏模式 (流式/截图)</string>
     <string name="mirror_menu_settings">⚙️ 投屏设置</string>
     <string name="mirror_menu_clipboard">📋 剪贴板传输</string>

@@ -1864,6 +1864,54 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
         dialogBinding.switchMuteDevice.isChecked = VirtualHeadsetManager.isPluggedIn || config.muteDeviceAudio
         dialogBinding.switchBackgroundAudio.isChecked = config.backgroundAudio
 
+        dialogBinding.btnRemoteOrientation.setOnClickListener {
+            val client = DeviceManager.adbClient
+            if (client == null || !client.isConnected) {
+                Toast.makeText(this, R.string.adb_not_connected, Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            lifecycleScope.launch(Dispatchers.IO) {
+                runCatching { readRemoteOrientationState(client).isLandscape }
+                    .onSuccess { isLandscape ->
+                        withContext(Dispatchers.Main) {
+                            val options = arrayOf(
+                                getString(R.string.set_landscape_action),
+                                getString(R.string.set_portrait_action)
+                            )
+                            val currentTarget = if (isLandscape) 1 else 0
+                            com.google.android.material.dialog.MaterialAlertDialogBuilder(this@ScrcpyActivity)
+                                .setTitle(R.string.choose_remote_orientation)
+                                .setSingleChoiceItems(options, currentTarget) { choiceDialog, which ->
+                                    choiceDialog.dismiss()
+                                    lifecycleScope.launch(Dispatchers.IO) {
+                                        runCatching { setRemoteOrientation(client, landscape = which == 0) }
+                                            .onFailure { error ->
+                                                withContext(Dispatchers.Main) {
+                                                    Toast.makeText(
+                                                        this@ScrcpyActivity,
+                                                        getString(R.string.orientation_change_failed, error.message ?: error.javaClass.simpleName),
+                                                        Toast.LENGTH_LONG
+                                                    ).show()
+                                                }
+                                            }
+                                    }
+                                }
+                                .setNegativeButton(R.string.cancel, null)
+                                .show()
+                        }
+                    }
+                    .onFailure { error ->
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(
+                                this@ScrcpyActivity,
+                                getString(R.string.orientation_change_failed, error.message ?: error.javaClass.simpleName),
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+            }
+        }
+
         // 应用按钮
         dialogBinding.btnApplySettings.setOnClickListener {
             val needRestartVideo = (config.maxSize != selectedSize ||
@@ -1962,17 +2010,12 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
         appendDiagnosticLog("MENU_OPEN", "screenActual=$screenState, screenMenuAction=${screenAction.replace("📱 ", "")}, screenUiFlagOff=$isScreenOff, headsetActual=${VirtualHeadsetManager.isPluggedIn}, headsetMenuAction=${headsetAction.replace("🎧 ", "")}, fullscreen=${config.isFullscreen}, streamMode=${if (isFallbackMode) "screenshot" else "h264"}")
         val fullscreenAction = if (config.isFullscreen) getString(R.string.exit_fullscreen) else getString(R.string.toggle_fullscreen)
-        val orientationAction = runCatching {
-            val client = DeviceManager.adbClient ?: return@runCatching getString(R.string.set_landscape_action)
-            if (readRemoteOrientationState(client).isLandscape) getString(R.string.set_portrait_action) else getString(R.string.set_landscape_action)
-        }.getOrDefault(getString(R.string.set_landscape_action))
         val items = arrayOf(
             getString(R.string.mirror_menu_clipboard),
             getString(R.string.mirror_menu_blind_unlock),
             headsetAction,
             fullscreenAction,
             screenAction,
-            orientationAction,
             getString(R.string.reset_controls),
             getString(R.string.toggle_mirror_mode),
             getString(R.string.mirror_menu_settings),
@@ -2032,27 +2075,6 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         }
                     }
                     5 -> {
-                        val client = DeviceManager.adbClient
-                        if (client == null || !client.isConnected) {
-                            Toast.makeText(this, R.string.adb_not_connected, Toast.LENGTH_SHORT).show()
-                        } else {
-                            lifecycleScope.launch(Dispatchers.IO) {
-                                runCatching {
-                                    val state = readRemoteOrientationState(client)
-                                    setRemoteOrientation(client, !state.isLandscape)
-                                }.onFailure { error ->
-                                    withContext(Dispatchers.Main) {
-                                        Toast.makeText(
-                                            this@ScrcpyActivity,
-                                            getString(R.string.orientation_change_failed, error.message ?: error.javaClass.simpleName),
-                                            Toast.LENGTH_LONG
-                                        ).show()
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    6 -> {
                         config.navPosition = NavPosition.BOTTOM
                         isFabMovedByUser = false
                         binding.fabQuickMenu.translationX = 0f
@@ -2061,7 +2083,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         saveConfig()
                         Toast.makeText(this, R.string.screen_mirror_reset_done, Toast.LENGTH_SHORT).show()
                     }
-                    7 -> {
+                    6 -> {
                         if (binding.surfaceView.visibility == View.VISIBLE) {
                             userSelectedFallback = true
                             Toast.makeText(this, R.string.screen_mirror_switch_screenshot, Toast.LENGTH_SHORT).show()
@@ -2072,9 +2094,9 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                             startStreaming()
                         }
                     }
-                    8 -> showSettingsDialog()
-                    9 -> exportDiagnosticLogLauncher.launch(diagnosticLogFile.name)
-                    10 -> finish()
+                    7 -> showSettingsDialog()
+                    8 -> exportDiagnosticLogLauncher.launch(diagnosticLogFile.name)
+                    9 -> finish()
                 }
             }
             .show()
