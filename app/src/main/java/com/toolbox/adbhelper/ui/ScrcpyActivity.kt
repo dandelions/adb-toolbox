@@ -2088,19 +2088,27 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
         )
         appendDiagnosticLog(
             "REMOTE_ORIENTATION_CAPABILITIES",
-            "userRotation=${runOrientationCommand(client, "settings get system user_rotation")}, accelerometer=${runOrientationCommand(client, "settings get system accelerometer_rotation")}, wmHelp=${runOrientationCommand(client, "wm help")}, cmdWindowHelp=${runOrientationCommand(client, "cmd window help")}"
+            "userRotation=${runOrientationCommand(client, "settings get system user_rotation")}, accelerometer=${runOrientationCommand(client, "settings get system accelerometer_rotation")}, wmRotationHelp=${runOrientationCommand(client, "wm help 2>/dev/null | grep -E 'user-rotation|set-user-rotation'")}, cmdWindowRotationHelp=${runOrientationCommand(client, "cmd window help 2>/dev/null | grep -E 'user-rotation|set-user-rotation'")}"
         )
 
         if (sdk >= 29) {
-            commandResults += runOrientationCommand(client, "settings put system accelerometer_rotation 0")
-            val wmResult = runOrientationCommand(client, "wm set-user-rotation lock $targetRotation")
-            commandResults += "wm=$wmResult"
+            commandResults += "accelerometer=" + runOrientationCommand(client, "settings put system accelerometer_rotation 0")
+            val wmResult = runOrientationCommand(client, "wm user-rotation lock $targetRotation")
+            commandResults += "wmUserRotation=$wmResult"
             if (isUnknownShellCommand(wmResult)) {
-                val cmdWindowResult = runOrientationCommand(client, "cmd window set-user-rotation lock $targetRotation")
-                commandResults += "cmdWindow=$cmdWindowResult"
+                val wmSetResult = runOrientationCommand(client, "wm set-user-rotation lock $targetRotation")
+                commandResults += "wmSetUserRotation=$wmSetResult"
+                if (isUnknownShellCommand(wmSetResult)) {
+                    val cmdWindowResult = runOrientationCommand(client, "cmd window user-rotation lock $targetRotation")
+                    commandResults += "cmdWindowUserRotation=$cmdWindowResult"
+                    if (isUnknownShellCommand(cmdWindowResult)) {
+                        val cmdWindowSetResult = runOrientationCommand(client, "cmd window set-user-rotation lock $targetRotation")
+                        commandResults += "cmdWindowSetUserRotation=$cmdWindowSetResult"
+                    }
+                }
             }
-            // Some vendor builds expose the setting but omit both rotation shell commands.
-            if (isUnknownShellCommand(wmResult) || isUnknownShellCommand(commandResults.last())) {
+            val afterCommands = readRemoteOrientationState(client)
+            if (afterCommands.isLandscape != landscape) {
                 commandResults += "settingsRotation=" + runOrientationCommand(
                     client,
                     "settings put system user_rotation $targetRotation"
