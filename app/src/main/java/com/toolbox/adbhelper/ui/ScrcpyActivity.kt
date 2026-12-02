@@ -111,6 +111,8 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private var isScreenOff = false
     private val screenActionMutex = Mutex()
+    @Volatile
+    private var exitRequested = false
     private var blindUnlockShown = false
     private var blindUnlockDismissed = false
     private var lockGuardSuppressedUntil = 0L
@@ -400,7 +402,13 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun initViews() {
-        binding.toolbar.setNavigationOnClickListener { finish() }
+        binding.toolbar.setNavigationOnClickListener { requestExit() }
+
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                requestExit()
+            }
+        })
 
         binding.btnBack.setOnClickListener { lifecycleScope.launch { scrcpyManager?.sendBack() } }
         binding.btnHome.setOnClickListener { lifecycleScope.launch { scrcpyManager?.sendHome() } }
@@ -2141,10 +2149,50 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     }
                     7 -> showSettingsDialog()
                     8 -> exportDiagnosticLogLauncher.launch(diagnosticLogFile.name)
-                    9 -> finish()
+                    9 -> requestExit()
                 }
             }
             .show()
+    }
+
+    private fun requestExit() {
+        if (exitRequested) return
+        exitRequested = true
+        appendDiagnosticLog(
+            "EXIT_REQUEST",
+            "configOff=${config.turnScreenOff}, uiScreenOff=$isScreenOff, managerRequested=${scrcpyManager?.isScreenOffRequested()}"
+        )
+        lifecycleScope.launch(Dispatchers.IO) {
+            val manager = scrcpyManager
+            val shouldKeepScreenOff = config.turnScreenOff || isScreenOff || manager?.isScreenOffRequested() == true
+            if (manager != null && shouldKeepScreenOff && !manager.isSecureLockScreenShowing()) {
+                screenActionMutex.withLock {
+                    val before = manager.getRemoteScreenState()
+                    val accepted = manager.turnScreenOff()
+                    val after = manager.getRemoteScreenState()
+                    isScreenOff = accepted
+                    appendDiagnosticLog(
+                        "EXIT_SCREEN_OFF",
+                        "accepted=$accepted, before=$before, after=$after, diagnostics=${manager.getRemoteScreenDiagnostics()}"
+                    )
+                }
+            } else {
+                appendDiagnosticLog(
+                    "EXIT_SCREEN_OFF_SKIPPED",
+                    "manager=${manager != null}, configOff=${config.turnScreenOff}, keepOff=$shouldKeepScreenOff, secureKeyguard=${manager?.isSecureLockScreenShowing()}"
+                )
+            }
+            scrcpyManager?.stopVideoStream()
+            val confirmedOff = if (manager != null && shouldKeepScreenOff) {
+                manager.ensureScreenOffAfterStreamStop()
+            } else {
+                false
+            }
+            appendDiagnosticLog("EXIT_SCREEN_OFF_FINAL", "confirmed=$confirmedOff")
+            withContext(Dispatchers.Main) {
+                finish()
+            }
+        }
     }
 
     private fun setRemoteOrientation(client: AdbClient, landscape: Boolean) {

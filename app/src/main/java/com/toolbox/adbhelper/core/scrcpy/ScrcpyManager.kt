@@ -1665,6 +1665,38 @@ class ScrcpyManager(
         return@withContext false
     }
 
+    /**
+     * 投屏通道关闭后再次确认物理屏幕状态，防止 Android 14 在 server 退出时恢复亮屏。
+     */
+    suspend fun ensureScreenOffAfterStreamStop(): Boolean = withContext(Dispatchers.IO) {
+        if (remoteSdkVersion >= 34) {
+            refreshSecureKeyguardState()
+            if (isSecureKeyguardShowing) {
+                Log.i(TAG, "Exit screen-off skipped: secure keyguard input must stay visible")
+                return@withContext false
+            }
+        }
+        if (isDisplayStateOff()) {
+            screenOffRequested = true
+            isDeviceScreenOn = false
+            return@withContext true
+        }
+        try {
+            adbClient.executeShell("input keyevent 26", 3000)
+            kotlinx.coroutines.delay(350)
+        } catch (e: Exception) {
+            Log.w(TAG, "Exit screen-off power-key fallback failed: ${e.message}")
+            return@withContext false
+        }
+        val poweredOff = isDisplayStateOff()
+        if (poweredOff) {
+            screenOffRequested = true
+            isDeviceScreenOn = false
+        }
+        Log.i(TAG, "Exit screen-off confirmed=$poweredOff")
+        poweredOff
+    }
+
     private fun isDisplayPowerOff(output: String): Boolean =
         output.contains("powerMode=Off", ignoreCase = true) ||
             Regex("powerMode\\s*=\\s*0\\b", RegexOption.IGNORE_CASE).containsMatchIn(output)
