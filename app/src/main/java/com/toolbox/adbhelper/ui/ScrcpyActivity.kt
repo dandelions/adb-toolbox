@@ -1964,6 +1964,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
             headsetAction,
             fullscreenAction,
             screenAction,
+            getString(R.string.mirror_orientation_action),
             getString(R.string.reset_controls),
             getString(R.string.toggle_mirror_mode),
             getString(R.string.mirror_menu_settings),
@@ -2022,7 +2023,8 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                             }
                         }
                     }
-                    5 -> {
+                    5 -> toggleRemoteOrientation()
+                    6 -> {
                         config.navPosition = NavPosition.BOTTOM
                         isFabMovedByUser = false
                         binding.fabQuickMenu.translationX = 0f
@@ -2031,7 +2033,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         saveConfig()
                         Toast.makeText(this, R.string.screen_mirror_reset_done, Toast.LENGTH_SHORT).show()
                     }
-                    6 -> {
+                    7 -> {
                         if (binding.surfaceView.visibility == View.VISIBLE) {
                             userSelectedFallback = true
                             Toast.makeText(this, R.string.screen_mirror_switch_screenshot, Toast.LENGTH_SHORT).show()
@@ -2042,12 +2044,51 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                             startStreaming()
                         }
                     }
-                    7 -> showSettingsDialog()
-                    8 -> exportDiagnosticLogLauncher.launch(diagnosticLogFile.name)
-                    9 -> finish()
+                    8 -> showSettingsDialog()
+                    9 -> exportDiagnosticLogLauncher.launch(diagnosticLogFile.name)
+                    10 -> finish()
                 }
             }
             .show()
+    }
+
+    private fun toggleRemoteOrientation() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val client = DeviceManager.adbClient
+            if (client == null || !client.isConnected) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@ScrcpyActivity, R.string.adb_not_connected, Toast.LENGTH_SHORT).show()
+                }
+                return@launch
+            }
+
+            try {
+                val currentRotation = client.executeShell("settings get system user_rotation", 3000)
+                    .trim().toIntOrNull() ?: 0
+                val targetRotation = if (currentRotation == 1) 0 else 1
+                client.executeShell("wm set-user-rotation lock $targetRotation", 3000)
+                appendDiagnosticLog(
+                    "REMOTE_ORIENTATION_CHANGED",
+                    "before=$currentRotation, after=$targetRotation, adbConnected=${client.isConnected}"
+                )
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        this@ScrcpyActivity,
+                        if (targetRotation == 1) R.string.orientation_landscape else R.string.orientation_portrait,
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            } catch (error: Exception) {
+                appendDiagnosticLog("REMOTE_ORIENTATION_FAILED", "error=${error.message}")
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        this@ScrcpyActivity,
+                        getString(R.string.orientation_change_failed, error.message ?: error.javaClass.simpleName),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
     }
 
     private fun showClipboardTransferDialog() {

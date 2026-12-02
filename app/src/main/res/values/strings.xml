@@ -280,6 +280,7 @@
     <string name="mirror_screen_power">📱 被控端熄屏/亮屏</string>
     <string name="mirror_screen_on_action">📱 被控端亮屏</string>
     <string name="mirror_screen_off_action">📱 被控端熄屏</string>
+    <string name="mirror_orientation_action">↔️ 切换横屏/竖屏</string>
     <string name="toggle_mirror_mode">🔄 切换投屏模式 (流式/截图)</string>
     <string name="mirror_menu_settings">⚙️ 投屏设置</string>
     <string name="mirror_menu_clipboard">📋 剪贴板传输</string>
@@ -287,6 +288,9 @@
     <string name="audio_settings_title">音频传输设置</string>
     <string name="turn_screen_on">已唤醒被控端屏幕</string>
     <string name="turn_screen_off">已熄灭被控端屏幕 (投屏后台运行)</string>
+    <string name="orientation_portrait">已切换为竖屏</string>
+    <string name="orientation_landscape">已切换为横屏</string>
+    <string name="orientation_change_failed">切换横竖屏失败：%1$s</string>
     <string name="screen_off_unsupported">当前设备暂不支持在锁屏投屏时熄屏</string>
     <string name="screen_status_off">屏幕状态: 已熄屏</string>
     <string name="screen_status_dimmed">屏幕状态: 暗屏显示</string>

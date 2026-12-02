@@ -181,6 +181,19 @@ class ScrcpyManager(
 
     suspend fun getRemoteScreenState(): RemoteScreenState = withContext(Dispatchers.IO) {
         try {
+            // SurfaceFlinger reflects the physical panel power mode used by screen-off
+            // mirroring; power service may remain Awake while that panel is off.
+            val display = adbClient.executeShell(
+                "dumpsys SurfaceFlinger 2>/dev/null | grep -m1 powerMode",
+                3000
+            )
+            if (isDisplayPowerOff(display)) {
+                return@withContext RemoteScreenState.OFF
+            }
+            if (isDisplayPowerOn(display)) {
+                return@withContext RemoteScreenState.ON
+            }
+
             val power = adbClient.executeShell(
                 "dumpsys power 2>/dev/null | grep -E -m1 'Display Power: state=|mWakefulness='",
                 3000
@@ -195,16 +208,7 @@ class ScrcpyManager(
             ) {
                 return@withContext RemoteScreenState.ON
             }
-
-            val display = adbClient.executeShell(
-                "dumpsys SurfaceFlinger 2>/dev/null | grep -m1 powerMode",
-                3000
-            )
-            when {
-                isDisplayPowerOff(display) -> RemoteScreenState.OFF
-                isDisplayPowerOn(display) -> RemoteScreenState.ON
-                else -> RemoteScreenState.UNKNOWN
-            }
+            RemoteScreenState.UNKNOWN
         } catch (e: Exception) {
             Log.w(TAG, "Read remote screen state failed: ${e.message}")
             RemoteScreenState.UNKNOWN
