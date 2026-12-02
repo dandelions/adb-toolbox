@@ -2082,6 +2082,14 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val beforeState = readRemoteOrientationState(client)
         val targetRotation = if (landscape) 1 else 0
         val commandResults = mutableListOf<String>()
+        appendDiagnosticLog(
+            "REMOTE_ORIENTATION_BEGIN",
+            "sdk=$sdk, targetLandscape=$landscape, targetRotation=$targetRotation, beforeRotation=${beforeState.rotation}, beforeLandscape=${beforeState.isLandscape}, adbConnected=${client.isConnected}"
+        )
+        appendDiagnosticLog(
+            "REMOTE_ORIENTATION_CAPABILITIES",
+            "userRotation=${runOrientationCommand(client, "settings get system user_rotation")}, accelerometer=${runOrientationCommand(client, "settings get system accelerometer_rotation")}, wmHelp=${runOrientationCommand(client, "wm help")}, cmdWindowHelp=${runOrientationCommand(client, "cmd window help")}"
+        )
 
         if (sdk >= 29) {
             commandResults += runOrientationCommand(client, "settings put system accelerometer_rotation 0")
@@ -2109,7 +2117,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
         appendDiagnosticLog(
             "REMOTE_ORIENTATION_CHANGED",
-            "sdk=$sdk, before=${beforeState.rotation}, after=${afterState.rotation}, targetLandscape=$landscape, commands=${commandResults.joinToString(";")}, adbConnected=${client.isConnected}"
+            "sdk=$sdk, before=${beforeState.rotation}, after=${afterState.rotation}, targetLandscape=$landscape, commands=${commandResults.joinToString(";")}, afterState=${readRemoteOrientationDiagnostics(client)}, adbConnected=${client.isConnected}"
         )
         runOnUiThread {
             Toast.makeText(
@@ -2122,7 +2130,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private fun runOrientationCommand(client: AdbClient, command: String): String =
         try {
-            client.executeShell(command, 3000).trim()
+            client.executeShell(command, 3000).trim().take(4000).replace("\n", "\\n")
         } catch (error: Exception) {
             "error=${error.message ?: error.javaClass.simpleName}"
         }
@@ -2132,6 +2140,9 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
             result.contains("unknown option", ignoreCase = true) ||
             result.contains("not found", ignoreCase = true) ||
             result.contains("unsupported", ignoreCase = true)
+
+    private fun readRemoteOrientationDiagnostics(client: AdbClient): String =
+        runOrientationCommand(client, "dumpsys display 2>/dev/null | grep -E 'mCurrentOrientation|mBaseDisplayInfo|rotation='; wm size")
 
     private data class RemoteOrientationState(
         val rotation: Int,
