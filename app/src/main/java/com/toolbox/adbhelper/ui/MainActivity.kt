@@ -117,14 +117,25 @@ class MainActivity : AppCompatActivity() {
             binding.btnDeviceScreenOff.isEnabled = false
             lifecycleScope.launch {
                 try {
-                    val success = withContext(Dispatchers.IO) {
-                        ScrcpyManager(this@MainActivity, client).turnScreenOff()
+                    val result = withContext(Dispatchers.IO) {
+                        val manager = ScrcpyManager(this@MainActivity, client)
+                        try {
+                            manager.syncLockScreenState()
+                            val success = manager.turnScreenOff()
+                            success to manager.getRemoteScreenDiagnostics()
+                        } finally {
+                            manager.release()
+                        }
                     }
-                    if (success) {
+                    if (result.first) {
                         Toast.makeText(this@MainActivity, R.string.device_screen_off_success, Toast.LENGTH_SHORT).show()
                         updateDeviceScreenPowerStatus(client)
                     } else {
-                        Toast.makeText(this@MainActivity, R.string.device_screen_off_failed, Toast.LENGTH_LONG).show()
+                        Toast.makeText(
+                            this@MainActivity,
+                            getString(R.string.device_screen_off_failed, result.second),
+                            Toast.LENGTH_LONG
+                        ).show()
                     }
                 } catch (error: Exception) {
                     Toast.makeText(
