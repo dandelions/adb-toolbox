@@ -83,6 +83,11 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 "REMOTE_VIDEO_ORIENTATION",
                 "source=$source, landscape=$isLandscape, video=${width}x${height}, physical=${physicalWidth}x${physicalHeight}"
             )
+            requestedOrientation = if (isLandscape) {
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            } else {
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
             applyNavPosition(config.navPosition)
         }
         adjustViewAspectRatio(width, height)
