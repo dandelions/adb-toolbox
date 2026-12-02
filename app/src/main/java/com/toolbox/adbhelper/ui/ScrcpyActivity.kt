@@ -2429,7 +2429,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
         if (remoteOrientationChanged && client != null && client.isConnected) {
             Thread({
                 try {
-                    val userRotation = originalUserRotation ?: 0
+                    val userRotation = 0
                     val accelerometerRotation = originalAccelerometerRotation ?: 0
                     client.executeShell("settings put system accelerometer_rotation 0", 3000)
                     if (client.executeShell("getprop ro.build.version.sdk", 3000).trim().toIntOrNull()?.let { it >= 29 } == true) {
