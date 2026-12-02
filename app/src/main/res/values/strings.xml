@@ -304,6 +304,9 @@
     <string name="screen_status_on">屏幕状态: 亮屏显示</string>
     <string name="screen_status_unknown">屏幕状态: 未知</string>
     <string name="screen_status_query_failed">屏幕状态: 查询失败</string>
+    <string name="device_screen_off_action">被控机熄屏</string>
+    <string name="device_screen_off_success">被控机已熄屏</string>
+    <string name="device_screen_off_failed">被控机熄屏失败：%1$s</string>
     <string name="headset_status_connected">虚拟耳机: 已接入</string>
     <string name="headset_status_disconnected">虚拟耳机: 未接入</string>
     <string name="headset_status_unknown">虚拟耳机: 未知</string>

@@ -108,6 +108,36 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.btnDeviceScreenOff.setOnClickListener {
+            val client = DeviceManager.adbClient
+            if (client == null || !client.isConnected) {
+                Toast.makeText(this, R.string.connect_adb_first, Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            binding.btnDeviceScreenOff.isEnabled = false
+            lifecycleScope.launch {
+                try {
+                    val success = withContext(Dispatchers.IO) {
+                        ScrcpyManager(this@MainActivity, client).turnScreenOff()
+                    }
+                    if (success) {
+                        Toast.makeText(this@MainActivity, R.string.device_screen_off_success, Toast.LENGTH_SHORT).show()
+                        updateDeviceScreenPowerStatus(client)
+                    } else {
+                        Toast.makeText(this@MainActivity, R.string.device_screen_off_failed, Toast.LENGTH_LONG).show()
+                    }
+                } catch (error: Exception) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        getString(R.string.device_screen_off_failed, error.message ?: error.javaClass.simpleName),
+                        Toast.LENGTH_LONG
+                    ).show()
+                } finally {
+                    binding.btnDeviceScreenOff.isEnabled = true
+                }
+            }
+        }
+
         binding.btnFeatureApps.setOnClickListener {
             checkConnectionAndRun {
                 startActivity(Intent(this, AppManagerActivity::class.java))
