@@ -279,7 +279,8 @@
     <string name="mirror_screen_power">📱 Turn remote screen off/on</string>
     <string name="mirror_screen_on_action">📱 Turn remote screen on</string>
     <string name="mirror_screen_off_action">📱 Turn remote screen off</string>
-    <string name="mirror_orientation_action">↔️ Toggle landscape/portrait</string>
+    <string name="set_landscape_action">↔️ Set landscape</string>
+    <string name="set_portrait_action">↕️ Set portrait</string>
     <string name="toggle_mirror_mode">🔄 Switch mirroring mode (stream/screenshot)</string>
     <string name="mirror_menu_settings">⚙️ Mirroring settings</string>
     <string name="mirror_menu_clipboard">📋 Clipboard transfer</string>

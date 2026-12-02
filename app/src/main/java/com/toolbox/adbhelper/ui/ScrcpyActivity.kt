@@ -1958,13 +1958,17 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
         appendDiagnosticLog("MENU_OPEN", "screenActual=$screenState, screenMenuAction=${screenAction.replace("📱 ", "")}, screenUiFlagOff=$isScreenOff, headsetActual=${VirtualHeadsetManager.isPluggedIn}, headsetMenuAction=${headsetAction.replace("🎧 ", "")}, fullscreen=${config.isFullscreen}, streamMode=${if (isFallbackMode) "screenshot" else "h264"}")
         val fullscreenAction = if (config.isFullscreen) getString(R.string.exit_fullscreen) else getString(R.string.toggle_fullscreen)
+        val orientationAction = runCatching {
+            val client = DeviceManager.adbClient ?: return@runCatching getString(R.string.set_landscape_action)
+            if (readRemoteOrientationState(client).isLandscape) getString(R.string.set_portrait_action) else getString(R.string.set_landscape_action)
+        }.getOrDefault(getString(R.string.set_landscape_action))
         val items = arrayOf(
             getString(R.string.mirror_menu_clipboard),
             getString(R.string.mirror_menu_blind_unlock),
             headsetAction,
             fullscreenAction,
             screenAction,
-            getString(R.string.mirror_orientation_action),
+            orientationAction,
             getString(R.string.reset_controls),
             getString(R.string.toggle_mirror_mode),
             getString(R.string.mirror_menu_settings),
@@ -2023,7 +2027,27 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                             }
                         }
                     }
-                    5 -> toggleRemoteOrientation()
+                    5 -> {
+                        val client = DeviceManager.adbClient
+                        if (client == null || !client.isConnected) {
+                            Toast.makeText(this, R.string.adb_not_connected, Toast.LENGTH_SHORT).show()
+                        } else {
+                            lifecycleScope.launch(Dispatchers.IO) {
+                                runCatching {
+                                    val state = readRemoteOrientationState(client)
+                                    setRemoteOrientation(client, !state.isLandscape)
+                                }.onFailure { error ->
+                                    withContext(Dispatchers.Main) {
+                                        Toast.makeText(
+                                            this@ScrcpyActivity,
+                                            getString(R.string.orientation_change_failed, error.message ?: error.javaClass.simpleName),
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                }
+                            }
+                        }
+                    }
                     6 -> {
                         config.navPosition = NavPosition.BOTTOM
                         isFabMovedByUser = false
@@ -2052,43 +2076,64 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
             .show()
     }
 
-    private fun toggleRemoteOrientation() {
-        lifecycleScope.launch(Dispatchers.IO) {
-            val client = DeviceManager.adbClient
-            if (client == null || !client.isConnected) {
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(this@ScrcpyActivity, R.string.adb_not_connected, Toast.LENGTH_SHORT).show()
-                }
-                return@launch
-            }
-
-            try {
-                val currentRotation = client.executeShell("settings get system user_rotation", 3000)
-                    .trim().toIntOrNull() ?: 0
-                val targetRotation = if (currentRotation == 1) 0 else 1
-                client.executeShell("wm set-user-rotation lock $targetRotation", 3000)
-                appendDiagnosticLog(
-                    "REMOTE_ORIENTATION_CHANGED",
-                    "before=$currentRotation, after=$targetRotation, adbConnected=${client.isConnected}"
-                )
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(
-                        this@ScrcpyActivity,
-                        if (targetRotation == 1) R.string.orientation_landscape else R.string.orientation_portrait,
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            } catch (error: Exception) {
-                appendDiagnosticLog("REMOTE_ORIENTATION_FAILED", "error=${error.message}")
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(
-                        this@ScrcpyActivity,
-                        getString(R.string.orientation_change_failed, error.message ?: error.javaClass.simpleName),
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            }
+    private fun setRemoteOrientation(client: AdbClient, landscape: Boolean) {
+        val sdk = client.executeShell("getprop ro.build.version.sdk", 3000)
+            .trim().toIntOrNull() ?: 0
+        val beforeState = readRemoteOrientationState(client)
+        val targetRotation = if (landscape) 1 else 0
+        val commandResult = if (sdk >= 29) {
+            client.executeShell("settings put system accelerometer_rotation 0", 3000)
+            client.executeShell("wm set-user-rotation lock $targetRotation", 3000)
+        } else {
+            applyLegacyRemoteOrientation(client, targetRotation)
         }
+        Thread.sleep(500)
+        val afterState = readRemoteOrientationState(client)
+        if (afterState.isLandscape != landscape) {
+            error("$commandResult; actualRotation=${afterState.rotation}")
+        }
+        appendDiagnosticLog(
+            "REMOTE_ORIENTATION_CHANGED",
+            "sdk=$sdk, before=${beforeState.rotation}, after=${afterState.rotation}, targetLandscape=$landscape, command=${commandResult.trim()}, adbConnected=${client.isConnected}"
+        )
+        runOnUiThread {
+            Toast.makeText(
+                this,
+                if (landscape) R.string.orientation_landscape else R.string.orientation_portrait,
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    private data class RemoteOrientationState(
+        val rotation: Int,
+        val isLandscape: Boolean
+    )
+
+    private fun readRemoteOrientationState(client: AdbClient): RemoteOrientationState {
+        val display = client.executeShell(
+            "dumpsys display 2>/dev/null | grep -m1 -E 'mCurrentOrientation|rotation='",
+            3000
+        )
+        val rotation = Regex("rotation\\s+(\\d+)").find(display)?.groupValues?.get(1)?.toIntOrNull()
+            ?: Regex("mCurrentOrientation=(\\d+)").find(display)?.groupValues?.get(1)?.toIntOrNull()
+            ?: 0
+        val size = client.executeShell("wm size", 3000)
+        val match = Regex("Override size:\\s*(\\d+)x(\\d+)").find(size)
+            ?: Regex("Physical size:\\s*(\\d+)x(\\d+)").find(size)
+        val width = match?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val height = match?.groupValues?.get(2)?.toIntOrNull() ?: 0
+        return RemoteOrientationState(rotation, width > height || rotation == 1 || rotation == 3)
+    }
+
+    private fun applyLegacyRemoteOrientation(client: AdbClient, targetRotation: Int): String {
+        val size = client.executeShell("wm size", 3000)
+        val match = Regex("(\\d+)x(\\d+)").find(size)
+            ?: error("Unable to read remote display size")
+        val width = match.groupValues[1].toInt()
+        val height = match.groupValues[2].toInt()
+        val targetSize = if (targetRotation == 1) "${maxOf(width, height)}x${minOf(width, height)}" else "${minOf(width, height)}x${maxOf(width, height)}"
+        return client.executeShell("wm size $targetSize", 3000)
     }
 
     private fun showClipboardTransferDialog() {
