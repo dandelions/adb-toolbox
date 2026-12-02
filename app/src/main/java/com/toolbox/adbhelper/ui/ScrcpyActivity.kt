@@ -56,15 +56,53 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var physicalHeight = 2400
     private var videoWidth = 1080
     private var videoHeight = 2400
+    @Volatile
+    private var remoteLandscape = false
 
     /**
-     * 根据当前视频画面横竖屏方向，获取被控端当前方向下的真实物理屏幕宽高
+     * 根据远端当前方向，获取被控端当前方向下的真实物理屏幕宽高。
      */
     private fun getCurrentDeviceDimensions(): Pair<Int, Int> {
-        val isLandscape = videoWidth > videoHeight
-        val devW = if (isLandscape) maxOf(physicalWidth, physicalHeight) else minOf(physicalWidth, physicalHeight)
-        val devH = if (isLandscape) minOf(physicalWidth, physicalHeight) else maxOf(physicalWidth, physicalHeight)
+        val devW = if (remoteLandscape) maxOf(physicalWidth, physicalHeight) else minOf(physicalWidth, physicalHeight)
+        val devH = if (remoteLandscape) minOf(physicalWidth, physicalHeight) else maxOf(physicalWidth, physicalHeight)
         return Pair(devW, devH)
+    }
+
+    /**
+     * 统一更新视频尺寸和画布比例。远端旋转后，编码尺寸才是本地 Surface 的可靠方向来源。
+     */
+    private fun updateVideoDimensions(width: Int, height: Int, source: String) {
+        if (width <= 0 || height <= 0) return
+        val wasLandscape = remoteLandscape
+        val isLandscape = width > height
+        videoWidth = width
+        videoHeight = height
+        remoteLandscape = isLandscape
+        if (wasLandscape != isLandscape) {
+            appendDiagnosticLog(
+                "REMOTE_VIDEO_ORIENTATION",
+                "source=$source, landscape=$isLandscape, video=${width}x${height}, physical=${physicalWidth}x${physicalHeight}"
+            )
+            applyNavPosition(config.navPosition)
+        }
+        adjustViewAspectRatio(width, height)
+    }
+
+    /**
+     * 远端方向变化后重建视频通道，避免旧解码器继续用竖屏 Surface 拉伸横屏帧。
+     */
+    private fun restartStreamForRemoteOrientation(landscape: Boolean, reason: String) {
+        val width = if (landscape) maxOf(physicalWidth, physicalHeight) else minOf(physicalWidth, physicalHeight)
+        val height = if (landscape) minOf(physicalWidth, physicalHeight) else maxOf(physicalWidth, physicalHeight)
+        updateVideoDimensions(width, height, reason)
+        if (!isActivityResumed || isActivityStopped) return
+
+        stopStreaming(keepAudioIfPlaying = true)
+        lifecycleScope.launch {
+            delay(180)
+            if (!isActivityResumed || isActivityStopped) return@launch
+            if (userSelectedFallback) startFallbackImageStream() else startStreaming()
+        }
     }
 
     private var touchDownX = 0f
@@ -120,6 +158,8 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var wasAudioInterruptedByBgSilence = false
     private var originalUserRotation: Int? = null
     private var originalAccelerometerRotation: Int? = null
+    private var originalFixedToUserRotation: String? = null
+    private var originalIgnoreOrientationRequest: Boolean? = null
     @Volatile
     private var remoteOrientationChanged = false
     private var bgSilenceMonitorJob: Job? = null
@@ -287,10 +327,9 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
             val (w, h) = manager.getDeviceResolution()
             physicalWidth = w
             physicalHeight = h
-            videoWidth = w
-            videoHeight = h
 
             withContext(Dispatchers.Main) {
+                updateVideoDimensions(w, h, "device-resolution")
                 initialDeviceSetupInProgress = false
                 if (scrcpyManager?.isSecureLockScreenShowing() == true) {
                     appendDiagnosticLog("SECURE_LOCK_SCREEN", "secureKeyguard=true; defer screen-off until unlocked")
@@ -557,6 +596,11 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun applyNavPosition(position: NavPosition) {
+        val effectivePosition = if (position == NavPosition.BOTTOM && remoteLandscape) {
+            NavPosition.RIGHT
+        } else {
+            position
+        }
         val wrapperParams = binding.navBarWrapper.layoutParams as FrameLayout.LayoutParams
         val content = binding.navBarContent
 
@@ -577,7 +621,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
             clampFabPosition()
         }
 
-        when (position) {
+        when (effectivePosition) {
             NavPosition.BOTTOM -> {
                 binding.navBarWrapper.visibility = View.VISIBLE
                 binding.fabQuickMenu.visibility = if (config.isFullscreen) View.VISIBLE else View.GONE
@@ -1097,7 +1141,19 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 // 状态刷新放在界面侧，保证截图兼容模式或流中断时也能及时发现锁屏/密码弹窗
                 withContext(Dispatchers.IO) {
                     try {
-                        scrcpyManager?.syncLockScreenState()
+                        val manager = scrcpyManager
+                        manager?.syncLockScreenState()
+                        val orientation = DeviceManager.adbClient?.let { client ->
+                            runCatching { readRemoteOrientationState(client) }.getOrNull()
+                        }
+                        if (orientation != null && orientation.isLandscape != remoteLandscape) {
+                            withContext(Dispatchers.Main) {
+                                restartStreamForRemoteOrientation(
+                                    orientation.isLandscape,
+                                    "orientation-watcher"
+                                )
+                            }
+                        }
                     } catch (_: Exception) {}
                 }
                 maybeOpenBlindUnlock()
@@ -1514,13 +1570,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 watchdogJob?.cancel()
                 runOnUiThread {
                     if (w > 0 && h > 0) {
-                        videoWidth = w
-                        videoHeight = h
-                        if (config.maxSize <= 0) {
-                            physicalWidth = w
-                            physicalHeight = h
-                        }
-                        adjustViewAspectRatio(w, h)
+                        updateVideoDimensions(w, h, "h264-first-frame")
                     }
                     binding.pbLoading.visibility = View.GONE
                     binding.tvStreamStatus.visibility = View.GONE
@@ -1689,13 +1739,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
                     withContext(Dispatchers.Main) {
                         if (videoWidth != frame.width || videoHeight != frame.height) {
-                            videoWidth = frame.width
-                            videoHeight = frame.height
-                            if (config.maxSize <= 0) {
-                                physicalWidth = frame.width
-                                physicalHeight = frame.height
-                            }
-                            adjustViewAspectRatio(videoWidth, videoHeight)
+                            updateVideoDimensions(frame.width, frame.height, "screenshot-frame")
                         }
                         binding.ivScreen.setImageBitmap(frame)
                         updateDiagBar(
@@ -1870,45 +1914,46 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 Toast.makeText(this, R.string.adb_not_connected, Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
+            dialogBinding.btnRemoteOrientation.isEnabled = false
             lifecycleScope.launch(Dispatchers.IO) {
-                runCatching { readRemoteOrientationState(client).isLandscape }
-                    .onSuccess { isLandscape ->
-                        withContext(Dispatchers.Main) {
-                            val options = arrayOf(
-                                getString(R.string.set_landscape_action),
-                                getString(R.string.set_portrait_action)
-                            )
-                            val currentTarget = if (isLandscape) 1 else 0
-                            com.google.android.material.dialog.MaterialAlertDialogBuilder(this@ScrcpyActivity)
-                                .setTitle(R.string.choose_remote_orientation)
-                                .setSingleChoiceItems(options, currentTarget) { choiceDialog, which ->
-                                    choiceDialog.dismiss()
-                                    lifecycleScope.launch(Dispatchers.IO) {
-                                        runCatching { setRemoteOrientation(client, landscape = which == 0) }
-                                            .onFailure { error ->
-                                                withContext(Dispatchers.Main) {
-                                                    Toast.makeText(
-                                                        this@ScrcpyActivity,
-                                                        getString(R.string.orientation_change_failed, error.message ?: error.javaClass.simpleName),
-                                                        Toast.LENGTH_LONG
-                                                    ).show()
-                                                }
-                                            }
-                                    }
-                                }
-                                .setNegativeButton(R.string.cancel, null)
-                                .show()
-                        }
+                runCatching {
+                    val currentLandscape = readRemoteOrientationState(client).isLandscape
+                    val targetLandscape = !currentLandscape
+                    setRemoteOrientation(client, landscape = targetLandscape)
+                    targetLandscape
+                }.onSuccess { targetLandscape ->
+                    withContext(Dispatchers.Main) {
+                        dialogBinding.btnRemoteOrientation.text = getString(
+                            if (targetLandscape) R.string.set_portrait_action else R.string.set_landscape_action
+                        )
+                        dialogBinding.btnRemoteOrientation.isEnabled = true
                     }
-                    .onFailure { error ->
-                        withContext(Dispatchers.Main) {
-                            Toast.makeText(
-                                this@ScrcpyActivity,
-                                getString(R.string.orientation_change_failed, error.message ?: error.javaClass.simpleName),
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
+                }.onFailure { error ->
+                    withContext(Dispatchers.Main) {
+                        dialogBinding.btnRemoteOrientation.isEnabled = true
+                        Toast.makeText(
+                            this@ScrcpyActivity,
+                            getString(R.string.orientation_change_failed, error.message ?: error.javaClass.simpleName),
+                            Toast.LENGTH_LONG
+                        ).show()
                     }
+                }
+            }
+        }
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            val orientationLabel = DeviceManager.adbClient
+                ?.takeIf { it.isConnected }
+                ?.let { client ->
+                    runCatching { readRemoteOrientationState(client).isLandscape }.getOrNull()
+                }
+                ?.let { isLandscape ->
+                    if (isLandscape) R.string.set_portrait_action else R.string.set_landscape_action
+                }
+            if (orientationLabel != null) {
+                withContext(Dispatchers.Main) {
+                    dialogBinding.btnRemoteOrientation.setText(orientationLabel)
+                }
             }
         }
 
@@ -2110,9 +2155,13 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 .trim().toIntOrNull()
             originalAccelerometerRotation = client.executeShell("settings get system accelerometer_rotation", 3000)
                 .trim().toIntOrNull()
+            originalFixedToUserRotation = runOrientationCommand(client, "wm fixed-to-user-rotation")
+                .lineSequence().firstOrNull { it.trim().isNotEmpty() }?.trim()
+            originalIgnoreOrientationRequest = runOrientationCommand(client, "wm get-ignore-orientation-request")
+                .contains("true", ignoreCase = true)
             appendDiagnosticLog(
                 "REMOTE_ORIENTATION_ORIGINAL",
-                "userRotation=$originalUserRotation, accelerometerRotation=$originalAccelerometerRotation"
+                "userRotation=$originalUserRotation, accelerometerRotation=$originalAccelerometerRotation, fixedToUserRotation=$originalFixedToUserRotation, ignoreOrientationRequest=$originalIgnoreOrientationRequest"
             )
         }
         val beforeState = readRemoteOrientationState(client)
@@ -2129,7 +2178,9 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         if (sdk >= 29) {
             commandResults += "accelerometer=" + runOrientationCommand(client, "settings put system accelerometer_rotation 0")
-            val wmResult = runOrientationCommand(client, "wm user-rotation lock $targetRotation")
+            commandResults += "fixedToUserRotation=" + runOrientationCommand(client, "wm fixed-to-user-rotation enabled")
+            commandResults += "ignoreOrientationRequest=" + runOrientationCommand(client, "wm set-ignore-orientation-request true")
+            val wmResult = runOrientationCommand(client, "wm user-rotation -d 0 lock $targetRotation")
             commandResults += "wmUserRotation=$wmResult"
             if (isUnknownShellCommand(wmResult)) {
                 val wmSetResult = runOrientationCommand(client, "wm set-user-rotation lock $targetRotation")
@@ -2165,6 +2216,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
             "sdk=$sdk, before=${beforeState.rotation}, after=${afterState.rotation}, targetLandscape=$landscape, commands=${commandResults.joinToString(";")}, afterState=${readRemoteOrientationDiagnostics(client)}, adbConnected=${client.isConnected}"
         )
         runOnUiThread {
+            restartStreamForRemoteOrientation(landscape, "manual-setting")
             Toast.makeText(
                 this,
                 if (landscape) R.string.orientation_landscape else R.string.orientation_portrait,
@@ -2195,19 +2247,18 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
     )
 
     private fun readRemoteOrientationState(client: AdbClient): RemoteOrientationState {
-        val display = client.executeShell(
-            "dumpsys display 2>/dev/null | grep -m1 -E 'mCurrentOrientation|rotation='",
-            3000
-        )
-        val rotation = Regex("rotation\\s+(\\d+)").find(display)?.groupValues?.get(1)?.toIntOrNull()
-            ?: Regex("mCurrentOrientation=(\\d+)").find(display)?.groupValues?.get(1)?.toIntOrNull()
-            ?: 0
+        val display = client.executeShell("dumpsys display 2>/dev/null", 3000)
+        val currentOrientation = Regex("mCurrentOrientation=(\\d+)").find(display)?.groupValues?.get(1)?.toIntOrNull()
+        val window = client.executeShell("dumpsys window displays 2>/dev/null", 3000)
+        val windowRotation = Regex("mRotation=(\\d+)").find(window)?.groupValues?.get(1)?.toIntOrNull()
+            ?: Regex("mDisplayRotation=ROTATION_(\\d+)").find(window)?.groupValues?.get(1)?.toIntOrNull()
+        val rotation = windowRotation ?: currentOrientation ?: 0
         val size = client.executeShell("wm size", 3000)
         val match = Regex("Override size:\\s*(\\d+)x(\\d+)").find(size)
             ?: Regex("Physical size:\\s*(\\d+)x(\\d+)").find(size)
         val width = match?.groupValues?.get(1)?.toIntOrNull() ?: 0
         val height = match?.groupValues?.get(2)?.toIntOrNull() ?: 0
-        return RemoteOrientationState(rotation, width > height || rotation == 1 || rotation == 3)
+        return RemoteOrientationState(rotation, width > height || rotation == 1 || rotation == 3 || currentOrientation == 1 || currentOrientation == 3)
     }
 
     private fun applyLegacyRemoteOrientation(client: AdbClient, targetRotation: Int): String {
@@ -2429,14 +2480,21 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
         if (remoteOrientationChanged && client != null && client.isConnected) {
             Thread({
                 try {
-                    val userRotation = 0
+                    val userRotation = originalUserRotation ?: 0
                     val accelerometerRotation = originalAccelerometerRotation ?: 0
                     client.executeShell("settings put system accelerometer_rotation 0", 3000)
                     if (client.executeShell("getprop ro.build.version.sdk", 3000).trim().toIntOrNull()?.let { it >= 29 } == true) {
-                        val result = runOrientationCommand(client, "wm user-rotation lock $userRotation")
-                        if (isUnknownShellCommand(result)) {
-                            runOrientationCommand(client, "wm set-user-rotation lock $userRotation")
-                        }
+                        runOrientationCommand(client, "wm user-rotation -d 0 lock $userRotation")
+                        val fixedMode = originalFixedToUserRotation
+                            ?.substringAfterLast(" ")
+                            ?.lowercase()
+                            ?.takeIf { it in setOf("enabled", "disabled", "default") }
+                            ?: "default"
+                        runOrientationCommand(client, "wm fixed-to-user-rotation $fixedMode")
+                        runOrientationCommand(
+                            client,
+                            "wm set-ignore-orientation-request ${if (originalIgnoreOrientationRequest == true) "true" else "false"}"
+                        )
                     } else {
                         applyLegacyRemoteOrientation(client, userRotation)
                     }
