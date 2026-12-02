@@ -114,6 +114,8 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private val remoteKeyMutex = Mutex()
     @Volatile
     private var exitRequested = false
+    @Volatile
+    private var backgroundConnectionRequested = false
     private var blindUnlockShown = false
     private var blindUnlockDismissed = false
     private var lockGuardSuppressedUntil = 0L
@@ -1200,6 +1202,11 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         val isAudioPlaying = scrcpyManager?.isAudioPlaying() == true
 
+        if (backgroundConnectionRequested) {
+            Log.i("ScrcpyActivity", "已选择后台保持连接，保留 ADB 与音频通道")
+            return
+        }
+
         if (config.enableAudio && config.backgroundAudio && isAudioPlaying) {
             // 用户开启了后台听歌模式：启动后台静音监控
             val timeoutDesc = if (config.silenceTimeoutMs <= 0L) "从不断开" else "${config.silenceTimeoutMs / 1000} 秒"
@@ -2178,8 +2185,26 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
             .setTitle(R.string.confirm_exit_mirror_title)
             .setMessage(R.string.confirm_exit_mirror_message)
             .setNegativeButton(R.string.cancel, null)
+            .setNeutralButton(R.string.keep_background_audio) { _, _ -> keepConnectionInBackground() }
             .setPositiveButton(R.string.confirm_exit_mirror) { _, _ -> confirmExit() }
             .show()
+    }
+
+    private fun keepConnectionInBackground() {
+        if (exitRequested) return
+        exitRequested = true
+        backgroundConnectionRequested = true
+        appendDiagnosticLog("BACKGROUND_CONNECTION_REQUEST", "audioPlaying=${scrcpyManager?.isAudioPlaying()}, audioEnabled=${config.enableAudio}")
+        if (config.enableAudio && scrcpyManager?.isAudioPlaying() != true) {
+            scrcpyManager?.startAudioStream(
+                audioSource = config.audioSource,
+                qualityMode = config.audioQualityMode,
+                gain = config.audioGain,
+                muteDevice = config.muteDeviceAudio
+            )
+        }
+        scrcpyManager?.stopVideoStream()
+        moveTaskToBack(true)
     }
 
     private fun confirmExit() {
@@ -2537,6 +2562,15 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (backgroundConnectionRequested) {
+            appendDiagnosticLog("BACKGROUND_CONNECTION_KEEP", "audioPlaying=${scrcpyManager?.isAudioPlaying()}, adbConnected=${DeviceManager.adbClient?.isConnected}")
+            backgroundTimeoutJob?.cancel()
+            backgroundTimeoutJob = null
+            bgSilenceMonitorJob?.cancel()
+            bgSilenceMonitorJob = null
+            AudioPlaybackService.onServiceStopRequested = null
+            return
+        }
         bottomGestureRunnable?.let {
             binding.flScreenContainer.removeCallbacks(it)
             binding.surfaceView.removeCallbacks(it)
