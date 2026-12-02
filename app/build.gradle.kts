@@ -11,8 +11,8 @@ android {
         applicationId = "com.toolbox.adbhelper"
         minSdk = 24
         targetSdk = 34
-        versionCode = 62
-        versionName = "1.1.51"
+        versionCode = 63
+        versionName = "1.1.52"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

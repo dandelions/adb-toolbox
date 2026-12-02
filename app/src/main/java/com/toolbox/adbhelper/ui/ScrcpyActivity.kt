@@ -111,6 +111,7 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private var isScreenOff = false
     private val screenActionMutex = Mutex()
+    private val remoteKeyMutex = Mutex()
     @Volatile
     private var exitRequested = false
     private var blindUnlockShown = false
@@ -410,9 +411,15 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
             }
         })
 
-        binding.btnBack.setOnClickListener { lifecycleScope.launch { scrcpyManager?.sendBack() } }
-        binding.btnHome.setOnClickListener { lifecycleScope.launch { scrcpyManager?.sendHome() } }
-        binding.btnRecent.setOnClickListener { lifecycleScope.launch { scrcpyManager?.sendAppSwitch() } }
+        binding.btnBack.setOnClickListener {
+            lifecycleScope.launch { sendRemoteKey { it.sendBack() } }
+        }
+        binding.btnHome.setOnClickListener {
+            lifecycleScope.launch { sendRemoteKey { it.sendHome() } }
+        }
+        binding.btnRecent.setOnClickListener {
+            lifecycleScope.launch { sendRemoteKey { it.sendAppSwitch() } }
+        }
 
         // 虚拟耳机（控制被控端扬声器物理静音/恢复）
         binding.btnHeadset.setOnClickListener {
@@ -2155,6 +2162,16 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
             .show()
     }
 
+    private fun sendRemoteKey(action: suspend (ScrcpyManager) -> Unit) {
+        val manager = scrcpyManager ?: return
+        lifecycleScope.launch(Dispatchers.IO) {
+            remoteKeyMutex.withLock {
+                action(manager)
+                delay(70)
+            }
+        }
+    }
+
     private fun requestExit() {
         if (exitRequested) return
         exitRequested = true
@@ -2163,34 +2180,41 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
             "configOff=${config.turnScreenOff}, uiScreenOff=$isScreenOff, managerRequested=${scrcpyManager?.isScreenOffRequested()}"
         )
         lifecycleScope.launch(Dispatchers.IO) {
-            val manager = scrcpyManager
-            val shouldKeepScreenOff = config.turnScreenOff || isScreenOff || manager?.isScreenOffRequested() == true
-            if (manager != null && shouldKeepScreenOff && !manager.isSecureLockScreenShowing()) {
-                screenActionMutex.withLock {
-                    val before = manager.getRemoteScreenState()
-                    val accepted = manager.turnScreenOff()
-                    val after = manager.getRemoteScreenState()
-                    isScreenOff = accepted
-                    appendDiagnosticLog(
-                        "EXIT_SCREEN_OFF",
-                        "accepted=$accepted, before=$before, after=$after, diagnostics=${manager.getRemoteScreenDiagnostics()}"
-                    )
+            try {
+                val manager = scrcpyManager
+                val shouldKeepScreenOff = config.turnScreenOff || isScreenOff || manager?.isScreenOffRequested() == true
+                withTimeoutOrNull(1_800L) {
+                    if (manager != null && shouldKeepScreenOff && !manager.isSecureLockScreenShowing()) {
+                        screenActionMutex.withLock {
+                            val before = manager.getRemoteScreenState()
+                            val accepted = manager.turnScreenOff()
+                            val after = manager.getRemoteScreenState()
+                            isScreenOff = accepted
+                            appendDiagnosticLog(
+                                "EXIT_SCREEN_OFF",
+                                "accepted=$accepted, before=$before, after=$after, diagnostics=${manager.getRemoteScreenDiagnostics()}"
+                            )
+                        }
+                    } else {
+                        appendDiagnosticLog(
+                            "EXIT_SCREEN_OFF_SKIPPED",
+                            "manager=${manager != null}, configOff=${config.turnScreenOff}, keepOff=$shouldKeepScreenOff, secureKeyguard=${manager?.isSecureLockScreenShowing()}"
+                        )
+                    }
+                    scrcpyManager?.stopVideoStream()
+                    val confirmedOff = if (manager != null && shouldKeepScreenOff) {
+                        withTimeoutOrNull(450L) { manager.ensureScreenOffAfterStreamStop() } ?: false
+                    } else {
+                        false
+                    }
+                    appendDiagnosticLog("EXIT_SCREEN_OFF_FINAL", "confirmed=$confirmedOff")
+                } ?: appendDiagnosticLog("EXIT_TIMEOUT", "screen-off cleanup exceeded 1800ms")
+            } catch (error: Exception) {
+                appendDiagnosticLog("EXIT_FAILED", "error=${error.message ?: error.javaClass.simpleName}")
+            } finally {
+                withContext(Dispatchers.Main) {
+                    finish()
                 }
-            } else {
-                appendDiagnosticLog(
-                    "EXIT_SCREEN_OFF_SKIPPED",
-                    "manager=${manager != null}, configOff=${config.turnScreenOff}, keepOff=$shouldKeepScreenOff, secureKeyguard=${manager?.isSecureLockScreenShowing()}"
-                )
-            }
-            scrcpyManager?.stopVideoStream()
-            val confirmedOff = if (manager != null && shouldKeepScreenOff) {
-                manager.ensureScreenOffAfterStreamStop()
-            } else {
-                false
-            }
-            appendDiagnosticLog("EXIT_SCREEN_OFF_FINAL", "confirmed=$confirmedOff")
-            withContext(Dispatchers.Main) {
-                finish()
             }
         }
     }
