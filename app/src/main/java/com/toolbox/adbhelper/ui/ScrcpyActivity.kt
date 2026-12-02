@@ -2081,20 +2081,35 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
             .trim().toIntOrNull() ?: 0
         val beforeState = readRemoteOrientationState(client)
         val targetRotation = if (landscape) 1 else 0
-        val commandResult = if (sdk >= 29) {
-            client.executeShell("settings put system accelerometer_rotation 0", 3000)
-            client.executeShell("wm set-user-rotation lock $targetRotation", 3000)
+        val commandResults = mutableListOf<String>()
+
+        if (sdk >= 29) {
+            commandResults += runOrientationCommand(client, "settings put system accelerometer_rotation 0")
+            val wmResult = runOrientationCommand(client, "wm set-user-rotation lock $targetRotation")
+            commandResults += "wm=$wmResult"
+            if (isUnknownShellCommand(wmResult)) {
+                val cmdWindowResult = runOrientationCommand(client, "cmd window set-user-rotation lock $targetRotation")
+                commandResults += "cmdWindow=$cmdWindowResult"
+            }
+            // Some vendor builds expose the setting but omit both rotation shell commands.
+            if (isUnknownShellCommand(wmResult) || isUnknownShellCommand(commandResults.last())) {
+                commandResults += "settingsRotation=" + runOrientationCommand(
+                    client,
+                    "settings put system user_rotation $targetRotation"
+                )
+            }
         } else {
-            applyLegacyRemoteOrientation(client, targetRotation)
+            commandResults += "legacy=" + applyLegacyRemoteOrientation(client, targetRotation)
         }
-        Thread.sleep(500)
+
+        Thread.sleep(700)
         val afterState = readRemoteOrientationState(client)
         if (afterState.isLandscape != landscape) {
-            error("$commandResult; actualRotation=${afterState.rotation}")
+            error("${commandResults.joinToString("; ")}; actualRotation=${afterState.rotation}")
         }
         appendDiagnosticLog(
             "REMOTE_ORIENTATION_CHANGED",
-            "sdk=$sdk, before=${beforeState.rotation}, after=${afterState.rotation}, targetLandscape=$landscape, command=${commandResult.trim()}, adbConnected=${client.isConnected}"
+            "sdk=$sdk, before=${beforeState.rotation}, after=${afterState.rotation}, targetLandscape=$landscape, commands=${commandResults.joinToString(";")}, adbConnected=${client.isConnected}"
         )
         runOnUiThread {
             Toast.makeText(
@@ -2104,6 +2119,19 @@ class ScrcpyActivity : AppCompatActivity(), SurfaceHolder.Callback {
             ).show()
         }
     }
+
+    private fun runOrientationCommand(client: AdbClient, command: String): String =
+        try {
+            client.executeShell(command, 3000).trim()
+        } catch (error: Exception) {
+            "error=${error.message ?: error.javaClass.simpleName}"
+        }
+
+    private fun isUnknownShellCommand(result: String): Boolean =
+        result.contains("unknown command", ignoreCase = true) ||
+            result.contains("unknown option", ignoreCase = true) ||
+            result.contains("not found", ignoreCase = true) ||
+            result.contains("unsupported", ignoreCase = true)
 
     private data class RemoteOrientationState(
         val rotation: Int,
