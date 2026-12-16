@@ -249,8 +249,17 @@ class AppManagerActivity : AppCompatActivity() {
                             input.copyTo(output)
                         }
                     }
-                    val r = client.installApk(tempFile)
-                    tempFile.delete()
+                    val r = try {
+                        client.installApk(tempFile)
+                    } catch (firstError: Exception) {
+                        // Some devices reset the ADB transport when the sync stream closes.
+                        val reconnected = DeviceManager.tryReconnect(this@AppManagerActivity, force = true)
+                        if (!reconnected) throw firstError
+                        val retryClient = DeviceManager.adbClient ?: throw firstError
+                        retryClient.installApk(tempFile)
+                    } finally {
+                        tempFile.delete()
+                    }
                     r
                 }
                 AlertDialog.Builder(this@AppManagerActivity)
